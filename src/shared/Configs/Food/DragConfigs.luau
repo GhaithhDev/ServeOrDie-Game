@@ -1,0 +1,3 @@
+return {
+    FOOD_FROM_CHARACTER_OFFSET = 5,
+}

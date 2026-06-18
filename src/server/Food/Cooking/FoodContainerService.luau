@@ -1,0 +1,49 @@
+--//Services
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+--//Configs
+local SHARED_NAMES = require(ReplicatedStorage.Shared.Configs.Food.SHARED_NAMES)
+
+--//Packages
+local Net = require(ReplicatedStorage.Shared.Packages.Net)
+
+local FoodContainerService = {}
+
+function FoodContainerService.GivePlayerFoodItem(player, crate)
+	if typeof(crate) ~= "Instance" or not crate:IsA("BasePart") then
+		warn("ContainerService: invalid crate argument")
+		return
+	end
+
+	local foodType = crate:GetAttribute(SHARED_NAMES.Attributes.FOOD_CONTAINER_ATTRIBUTE)
+	if not foodType then
+		warn("ContainerService: crate has no FOOD_CONTAINER_TYPE attribute")
+		return
+	end
+	local template = ReplicatedStorage.Shared:FindFirstChild("Assets")
+		and ReplicatedStorage.Shared.Assets:FindFirstChild("Food")
+		and ReplicatedStorage.Shared.Assets.Food:FindFirstChild("Items")
+		and ReplicatedStorage.Shared.Assets.Food.Items:FindFirstChild(foodType)
+
+	if not template then
+		warn("ContainerService: no FoodItem template for", foodType)
+		return
+	end
+
+	local food = template:Clone()
+	local spawnY = crate.Position.Y + crate.Size.Y / 2 + food:GetExtentsSize().Y / 2 + 0.5
+	local spawnPos = Vector3.new(crate.Position.X, spawnY, crate.Position.Z)
+	food:PivotTo(CFrame.new(spawnPos))
+	food.Parent = workspace
+
+	food:SetAttribute("OriginalCFrame", food:GetPivot())
+	food:SetAttribute("DraggingPlayerId", player.UserId)
+
+	return food
+end
+
+function FoodContainerService.Init()
+	Net:Handle("ContainerRequest", FoodContainerService.GivePlayerFoodItem)
+end
+
+return FoodContainerService
