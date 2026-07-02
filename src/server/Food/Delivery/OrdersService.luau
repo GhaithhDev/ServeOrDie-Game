@@ -1,23 +1,23 @@
 --//Services
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local Players = game:GetService("Players")
 
 --//Configs
 local SHARED_NAMES = require(ReplicatedStorage.Shared.Configs.Food.SHARED_NAMES)
 local OrdersConfigs = require(ReplicatedStorage.Shared.Configs.Food.OrdersConfigs)
+local RemoteConfig = require(ReplicatedStorage.Shared.Configs.RemoteConfig)
 
 --//Packages
 local Net = require(ReplicatedStorage.Shared.Packages.Net)
 
 local OrdersService = {}
-local activeOrders = {}
+local activeOrders = {} -- [Model] = order, one active order per table
 local orderCounter = 0
 
-local function generateOrder()
-	if #activeOrders >= OrdersConfigs.MAX_ORDERS then
-		return
-	end
-	orderCounter += 1
+local TablesService = nil
+local Manager = nil
+local MatchStatsService = nil
+
+local function generateItems()
 	local items = {}
 	for _, food in ipairs(OrdersConfigs.FOOD_TYPES) do
 		local count = math.random(0, OrdersConfigs.MAX_PER_TYPE)
@@ -28,34 +28,36 @@ local function generateOrder()
 	if next(items) == nil then
 		items[OrdersConfigs.FOOD_TYPES[math.random(1, #OrdersConfigs.FOOD_TYPES)]] = 1
 	end
+	return items
+end
+
+function OrdersService.CreateOrder(table, duration: number): (string, { [string]: number })
+	orderCounter += 1
 	local order = {
 		id = "order_" .. orderCounter,
-		items = items,
-		duration = OrdersConfigs.ORDER_DURATION,
+		table = table,
+		items = generateItems(),
+		duration = duration,
 		createdAt = tick(),
 	}
-	table.insert(activeOrders, order)
-    Net:RemoteEvent("OrderCreated"):FireAllClients(order)
+	activeOrders[table] = order
+	Net:RemoteEvent(RemoteConfig.Food.Delivery.OrderCreated.Name):FireAllClients(order)
+	return order.id, order.items
 end
 
 task.spawn(function()
 	while true do
 		task.wait(1)
 		local now = tick()
-		for i = #activeOrders, 1, -1 do
-			local order = activeOrders[i]
+		for table, order in activeOrders do
 			if now >= order.createdAt + order.duration then
-				table.remove(activeOrders, i)
-				Net:RemoteEvent("OrderExpired"):FireAllClients(order.id)
+				activeOrders[table] = nil
+				Net:RemoteEvent(RemoteConfig.Food.Delivery.OrderExpired.Name):FireAllClients(order.id)
+				if TablesService then
+					TablesService.OnOrderExpired(table)
+				end
 			end
 		end
-	end
-end)
-
-task.spawn(function()
-	while true do
-		generateOrder()
-		task.wait()
 	end
 end)
 
@@ -83,41 +85,41 @@ local function itemsMatch(trayItems, orderItems)
 	return true
 end
 
-function OrdersService.DeliverOrder(player, tray)
-    local trayItems = countTrayItems(tray)
-    if next(trayItems) == nil then
-        Net:RemoteEvent("OrderRejected"):FireClient(player)
+function OrdersService.DeliverOrder(player, tray, table)
+    local order = table and activeOrders[table]
+    if not order then
+        Net:RemoteEvent(RemoteConfig.Food.Delivery.OrderRejected.Name):FireClient(player)
         return
     end
 
-    for i, order in ipairs(activeOrders) do
-        if itemsMatch(trayItems, order.items) then
-            table.remove(activeOrders, i)
-            Net:RemoteEvent("OrderCompleted"):FireAllClients(order.id, player.UserId)
-            player.leaderstats.Points.Value += OrdersConfigs.POINTS_PER_ORDER
-            for _, child in ipairs(tray:GetChildren()) do
-                if child:GetAttribute(SHARED_NAMES.Attributes.FOOD_ITEM_ATTRIBUTE) then
-                    child:Destroy()
-                end
-            end
-            return
+    local trayItems = countTrayItems(tray)
+    if not itemsMatch(trayItems, order.items) then
+        Net:RemoteEvent(RemoteConfig.Food.Delivery.OrderRejected.Name):FireClient(player)
+        return
+    end
+
+    activeOrders[table] = nil
+    Net:RemoteEvent(RemoteConfig.Food.Delivery.OrderCompleted.Name):FireAllClients(order.id, table, player.UserId)
+    Manager.Add(player, "Coins", OrdersConfigs.COINS_PER_ORDER)
+    if MatchStatsService then
+        MatchStatsService.RecordCoinsEarned(player, OrdersConfigs.COINS_PER_ORDER)
+        MatchStatsService.RecordOrderDelivered(player)
+    end
+    for _, child in ipairs(tray:GetChildren()) do
+        if child:GetAttribute(SHARED_NAMES.Attributes.FOOD_ITEM_ATTRIBUTE) then
+            child:Destroy()
         end
     end
 
-    Net:RemoteEvent("OrderRejected"):FireClient(player)
+    if TablesService then
+        TablesService.OnOrderDelivered(table, player)
+    end
 end
 
-local function OnPlayerAdded(player)
-	local leaderstats = Instance.new("Folder")
-	leaderstats.Name = "leaderstats"
-	leaderstats.Parent = player
-	local points = Instance.new("IntValue")
-	points.Name = "Points"
-	points.Value = 0
-	points.Parent = leaderstats
-end
-function OrdersService.Init()
-	Players.PlayerAdded:Connect(OnPlayerAdded)
+function OrdersService.Start(Services)
+	TablesService = Services.TablesService
+	Manager = Services.Manager
+	MatchStatsService = Services.MatchStatsService
 end
 
 return OrdersService

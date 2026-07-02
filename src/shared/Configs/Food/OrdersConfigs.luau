@@ -1,8 +1,5 @@
 return {
-	ORDER_INTERVAL = 10,
-	ORDER_DURATION = 60,
-	MAX_ORDERS = 5,
 	FOOD_TYPES = { "Burger", "Soda" },
 	MAX_PER_TYPE = 3,
-	POINTS_PER_ORDER = 10,
+	COINS_PER_ORDER = 10,
 }

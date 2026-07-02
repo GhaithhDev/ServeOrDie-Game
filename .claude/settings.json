@@ -1,7 +1,8 @@
 {
   "permissions": {
     "allow": [
-      "Bash(rojo sourcemap *)"
+      "Bash(rojo sourcemap *)",
+      "Bash(rojo build *)"
     ]
   }
 }

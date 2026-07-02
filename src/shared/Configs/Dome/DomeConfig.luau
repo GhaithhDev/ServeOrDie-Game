@@ -1,0 +1,10 @@
+return {
+	MAX_HEALTH = 1000, -- placeholder, tune freely
+
+	REPAIR_RANGE = 5, -- studs from the dome's surface within which repair is allowed
+	REPAIR_LOOK_ANGLE = 35, -- degrees; half-angle cone tolerance for "looking at" the dome
+	REPAIR_HEAL_AMOUNT = 10, -- HP per tick, per actively-repairing player (stacks)
+	REPAIR_HEAL_INTERVAL = 1, -- seconds between heal ticks
+	REPAIR_START_ANIMATION_DURATION = 1.0, -- placeholder; retune to StartBuilding's real clip length once uploaded
+	REPAIR_SOUND_ID = "rbxassetid://9125672726", -- placeholder rbxassetid:// for the repair hammer hit, played via SoundUtils
+}

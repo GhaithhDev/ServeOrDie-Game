@@ -3,29 +3,27 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 --//Configs
 local SHARED_NAMES = require(ReplicatedStorage.Shared.Configs.Food.SHARED_NAMES)
+local RemoteConfig = require(ReplicatedStorage.Shared.Configs.RemoteConfig)
 
 --//Packages
 local Net = require(ReplicatedStorage.Shared.Packages.Net)
 
 local DragFoodService = {}
 local OrdersService = nil
-local deliverySurface = nil
-for _, obj in ipairs(workspace:GetDescendants()) do
-	if obj:GetAttribute(SHARED_NAMES.Attributes.DELIVERY_SURFACE_ATTRIBUTE) then
-		deliverySurface = obj
-		break
-	end
-end
+local TablesService = nil
 
-local function isOnDeliverySurface(position)
-	if not deliverySurface then return false end
-	local localPos = deliverySurface.CFrame:PointToObjectSpace(position)
-	local half = deliverySurface.Size / 2
-	local tolerance = 3
-	return math.abs(localPos.X) <= half.X + tolerance
-		and math.abs(localPos.Z) <= half.Z + tolerance
-		and localPos.Y >= -(half.Y + tolerance)
-		and localPos.Y <= half.Y + 6
+local function resolveDeliveryTable(position: Vector3)
+	if not TablesService then
+		return nil
+	end
+	local parts = workspace:GetPartBoundsInBox(CFrame.new(position), Vector3.new(6, 12, 6))
+	for _, part in parts do
+		local table = TablesService.GetTableByDeliverySurface(part)
+		if table then
+			return table
+		end
+	end
+	return nil
 end
 
 local function GetTrayDescendant(object)
@@ -77,8 +75,11 @@ local function ValidateEndDragRequest(player: Player, item, cframe)
 	item:SetAttribute("DraggingPlayerId", nil)
 	item:PivotTo(cframe)
 
-	if item:GetAttribute(SHARED_NAMES.Attributes.TRAY_ATTRIBUTE) and isOnDeliverySurface(cframe.Position) then
-		OrdersService.DeliverOrder(player,item)
+	if item:GetAttribute(SHARED_NAMES.Attributes.TRAY_ATTRIBUTE) then
+		local table = resolveDeliveryTable(cframe.Position)
+		if table then
+			OrdersService.DeliverOrder(player, item, table)
+		end
 	end
 
 	return true
@@ -144,13 +145,14 @@ local function ValidateAddOnTrayRequest(player, item: Model, itemCFrame, tray)
 end
 
 function DragFoodService.Init()
-    Net:Handle("AddOnTray", ValidateAddOnTrayRequest)
-    Net:Handle("StartDragRequest", ValidateStartDragRequest)
-    Net:Connect("EndDrag", ValidateEndDragRequest)
+    Net:Handle(RemoteConfig.Food.Cooking.AddOnTray.Name, ValidateAddOnTrayRequest)
+    Net:Handle(RemoteConfig.Food.Cooking.StartDragRequest.Name, ValidateStartDragRequest)
+    Net:Connect(RemoteConfig.Food.Cooking.EndDrag.Name, ValidateEndDragRequest)
 end
 
 function DragFoodService.Start(Services)
 	OrdersService = Services.OrdersService
+	TablesService = Services.TablesService
 end
 
 return DragFoodService

@@ -1,14 +1,37 @@
 return {
-	-- Food/Cooking
-	{ name = "ContainerRequest", type = "Function" },
-	{ name = "AddOnTray", type = "Function" },
-	{ name = "StartDragRequest", type = "Function" },
-	{ name = "EndDrag", type = "Event" },
+	Food = {
+		Cooking = {
+			ContainerRequest = { Name = "ContainerRequest", Type = "Function" },
+			AddOnTray = { Name = "AddOnTray", Type = "Function" },
+			StartDragRequest = { Name = "StartDragRequest", Type = "Function" },
+			EndDrag = { Name = "EndDrag", Type = "Event" },
+		},
+		Delivery = {
+			OrderCreated = { Name = "OrderCreated", Type = "Event" },
+			OrderCompleted = { Name = "OrderCompleted", Type = "Event" },
+			OrderExpired = { Name = "OrderExpired", Type = "Event" },
+			OrderRejected = { Name = "OrderRejected", Type = "Event" },
+		},
+	},
 
-	-- Food/Delivery
-	{ name = "OrderCreated", type = "Event" },
-	{ name = "OrderCompleted", type = "Event" },
-	{ name = "OrderExpired", type = "Event" },
-	{ name = "OrderRejected", type = "Event" },
+	Gun = {
+		FireGun = { Name = "FireGun", Type = "Event" },
+	},
 
+	Animations = {
+		PlayAnimation = { Name = "PlayAnimation", Type = "Event" },
+		StopAnimation = { Name = "StopAnimation", Type = "Event" },
+		ResumeAnimation = { Name = "ResumeAnimation", Type = "Event" },
+	},
+
+	Dome = {
+		HealthChanged = { Name = "HealthChanged", Type = "Event" },
+		RepairStarted = { Name = "RepairStarted", Type = "Event" },
+		RepairStopped = { Name = "RepairStopped", Type = "Event" },
+		RepairSoundMarker = { Name = "RepairSoundMarker", Type = "Event" },
+	},
+
+	Match = {
+		MatchResult = { Name = "MatchResult", Type = "Event" },
+	},
 }

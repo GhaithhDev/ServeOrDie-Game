@@ -7,6 +7,7 @@ local UserInputService = game:GetService('UserInputService')
 --//Configs
 local SHARED_NAMES = require(ReplicatedStorage.Shared.Configs.Food.SHARED_NAMES)
 local DragConfigs = require(ReplicatedStorage.Shared.Configs.Food.DragConfigs)
+local RemoteConfig = require(ReplicatedStorage.Shared.Configs.RemoteConfig)
 local OFFSET = DragConfigs.FOOD_FROM_CHARACTER_OFFSET
 
 --//Packages
@@ -155,7 +156,7 @@ local function OnMousePressed()
 	if potentialDraggedItem and not isDragging then
 		local itemToRequest = potentialDraggedItem
 		isRequestPending = true
-		local success = Net:Invoke("StartDragRequest",itemToRequest)
+		local success = Net:Invoke(RemoteConfig.Food.Cooking.StartDragRequest.Name, itemToRequest)
 		isRequestPending = false
 		if not success then return end
 		StartDrag(itemToRequest)
@@ -164,7 +165,7 @@ local function OnMousePressed()
 		clearContainerHighlight()
 		potentialContainer = nil
 		isRequestPending = true
-		local food = Net:Invoke("ContainerRequest", crate)
+		local food = Net:Invoke(RemoteConfig.Food.Cooking.ContainerRequest.Name, crate)
 		isRequestPending = false
 		if not food then return end
 		StartDrag(food)
@@ -175,13 +176,13 @@ local function OnMousePressed()
 		if tray then
 			EndDrag()
 			isRequestPending = true
-			local ok = Net:Invoke("AddOnTray", item, item:GetPivot(), tray)
+			local ok = Net:Invoke(RemoteConfig.Food.Cooking.AddOnTray.Name, item, item:GetPivot(), tray)
 			isRequestPending = false
 			if not ok then warn('AddOnTray rejected') end
 			return
 		end
 		EndDrag()
-		Net:RemoteEvent("EndDrag"):FireServer(item, cframe)
+		Net:RemoteEvent(RemoteConfig.Food.Cooking.EndDrag.Name):FireServer(item, cframe)
 	end
 end
 

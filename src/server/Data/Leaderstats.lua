@@ -5,9 +5,9 @@ function Leaderstats.MakeStats(player)
 	leaderstats.Name = "leaderstats"
 	leaderstats.Parent = player
 
-	local Cash = Instance.new("IntValue")
-	Cash.Name = "Cash"
-	Cash.Parent = leaderstats
+	local Coins = Instance.new("IntValue")
+	Coins.Name = "Coins"
+	Coins.Parent = leaderstats
 end
 
 return Leaderstats

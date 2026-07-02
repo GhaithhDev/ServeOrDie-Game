@@ -3,6 +3,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 --//Configs
 local SHARED_NAMES = require(ReplicatedStorage.Shared.Configs.Food.SHARED_NAMES)
+local RemoteConfig = require(ReplicatedStorage.Shared.Configs.RemoteConfig)
 
 --//Packages
 local Net = require(ReplicatedStorage.Shared.Packages.Net)
@@ -43,7 +44,7 @@ function FoodContainerService.GivePlayerFoodItem(player, crate)
 end
 
 function FoodContainerService.Init()
-	Net:Handle("ContainerRequest", FoodContainerService.GivePlayerFoodItem)
+	Net:Handle(RemoteConfig.Food.Cooking.ContainerRequest.Name, FoodContainerService.GivePlayerFoodItem)
 end
 
 return FoodContainerService

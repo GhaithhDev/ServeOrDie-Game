@@ -5,14 +5,27 @@ local RemoteConfig = require(ReplicatedStorage.Shared.Configs.RemoteConfig)
 
 local RemotesService = {}
 
-function RemotesService.Init()
-    for _, remote in RemoteConfig do
-        if remote.type == "Event" then
-            Net:RemoteEvent(remote.name)
-        elseif remote.type == "Function" then
-            Net:RemoteFunction(remote.name)
-        end
+local function registerRemotes(node)
+    if type(node) ~= "table" then
+        return
     end
+
+    if node.Name and node.Type then
+        if node.Type == "Event" then
+            Net:RemoteEvent(node.Name)
+        elseif node.Type == "Function" then
+            Net:RemoteFunction(node.Name)
+        end
+        return
+    end
+
+    for _, child in node do
+        registerRemotes(child)
+    end
+end
+
+function RemotesService.Init()
+    registerRemotes(RemoteConfig)
 end
 
 return RemotesService

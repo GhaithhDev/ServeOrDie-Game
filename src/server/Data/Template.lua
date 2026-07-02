@@ -1,5 +1,5 @@
 local Template = {
-	Cash = 500,
+	Coins = 500,
 }
 
 return Template

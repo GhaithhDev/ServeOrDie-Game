@@ -73,10 +73,10 @@ function Manager.SetupLeaderstats(Player)
 	Leaderstats.Name = "leaderstats"
 	Leaderstats.Parent = Player
 
-	local Cash = Instance.new("NumberValue")
-	Cash.Name = "Cash"
-	Cash.Value = 0
-	Cash.Parent = Leaderstats
+	local Coins = Instance.new("NumberValue")
+	Coins.Name = "Coins"
+	Coins.Value = 0
+	Coins.Parent = Leaderstats
 end
 
 function Manager.SyncToClient(Player, Key, Value)
@@ -105,12 +105,12 @@ function Manager.SyncToClient(Player, Key, Value)
 		ValueObj.Parent = PlayerData
 	end
 	ValueObj.Value = Value
-	if Key == "Cash" then
+	if Key == "Coins" then
 		local Leaderstats = Player:FindFirstChild("leaderstats")
 		if Leaderstats then
-			local CashStat = Leaderstats:FindFirstChild("Cash")
-			if CashStat then
-				CashStat.Value = Value
+			local CoinsStat = Leaderstats:FindFirstChild("Coins")
+			if CoinsStat then
+				CoinsStat.Value = Value
 			end
 		end
 	end
@@ -125,9 +125,9 @@ function Manager.SyncAllToClient(Player)
 	end
 	local Leaderstats = Player:FindFirstChild("leaderstats")
 	if Leaderstats then
-		local CashStat = Leaderstats:FindFirstChild("Cash")
-		if CashStat then
-			CashStat.Value = Profile.Data.Cash or 0
+		local CoinsStat = Leaderstats:FindFirstChild("Coins")
+		if CoinsStat then
+			CoinsStat.Value = Profile.Data.Coins or 0
 		end
 	end
 end
