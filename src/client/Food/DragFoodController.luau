@@ -25,17 +25,25 @@ end)
 
 local draggedItem = nil
 local isDragging = false
+local isHoldingTray = false
 local potentialDraggedItem = nil
 local potentialContainer = nil
 local containerHighlight = nil
 local draggingOnTray = nil
 local isRequestPending = false
+local targetSurface = nil
+local targetSurfaceHighlight = nil
 
 local function GetAttributeAncestor(object, attr)
 	while object do
 		if object:GetAttribute(attr) then return object end
 		object = object.Parent
 	end
+end
+
+local function isSurfaceOccupied(surface): boolean
+	local value = surface:FindFirstChild(SHARED_NAMES.ObjectValues.TRAY_OCCUPIED_VALUE_NAME)
+	return value ~= nil and value.Value ~= nil
 end
 
 local function clearHighlight(item, name)
@@ -48,6 +56,13 @@ local function clearContainerHighlight()
 	if containerHighlight then
 		containerHighlight:Destroy()
 		containerHighlight = nil
+	end
+end
+
+local function clearTargetSurfaceHighlight()
+	if targetSurfaceHighlight then
+		targetSurfaceHighlight:Destroy()
+		targetSurfaceHighlight = nil
 	end
 end
 
@@ -66,6 +81,40 @@ local function DraggingOnTray()
 		if GetAttributeAncestor(p, 'FOOD_ITEM') then overlap = true break end
 	end
 	highlight.FillColor = overlap and Color3.fromRGB(255,0,0) or Color3.fromRGB(0,255,0)
+end
+
+-- Camera-forward raycast while holding a tray: identifies which food surface the
+-- player is currently looking at (decoupled from mouse position, unlike regular
+-- food-item dragging), highlighting it and coloring by occupancy.
+local function UpdateTrayTargeting()
+	local camera = workspace.CurrentCamera
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = {character, draggedItem}
+	local result = workspace:Raycast(
+		camera.CFrame.Position,
+		camera.CFrame.LookVector * DragConfigs.TRAY_SNAP_RANGE,
+		params
+	)
+	local hitSurface = result and GetAttributeAncestor(result.Instance, SHARED_NAMES.Attributes.FOOD_SURFACE_ATTRIBUTE) or nil
+
+	if targetSurface ~= hitSurface then
+		clearTargetSurfaceHighlight()
+		targetSurface = hitSurface
+		if targetSurface then
+			targetSurfaceHighlight = Instance.new('Highlight')
+			targetSurfaceHighlight.Name = 'TargetSurfaceHighlight'
+			targetSurfaceHighlight.FillTransparency = 0.5
+			targetSurfaceHighlight.Parent = targetSurface
+		end
+	end
+
+	if targetSurfaceHighlight then
+		local occupied = isSurfaceOccupied(targetSurface)
+		local color = occupied and Color3.fromRGB(255, 0, 0) or Color3.fromRGB(0, 255, 0)
+		targetSurfaceHighlight.FillColor = color
+		targetSurfaceHighlight.OutlineColor = color
+	end
 end
 
 local function DragItem()
@@ -128,11 +177,20 @@ local function StartDrag(item)
 	draggedItem = item
 	potentialDraggedItem = nil
 	potentialContainer = nil
+	if item:GetAttribute(SHARED_NAMES.Attributes.TRAY_ATTRIBUTE) then
+		isHoldingTray = true
+	else
+		isHoldingTray = false
+	end
+
 	for _, d in draggedItem:GetDescendants() do
 		if d:IsA('BasePart') then
-			d.CanCollide = false
-			d.CanQuery = false
-			d.Anchored = true
+			if not isHoldingTray then
+				d.CanCollide = false
+				d.CanQuery = false
+				d.Anchored = true
+			end
+			
 		end
 	end
 	isDragging = true
@@ -146,8 +204,11 @@ local function EndDrag()
 		end
 	end
 	clearHighlight(draggedItem, 'TrayHighlight')
+	clearTargetSurfaceHighlight()
+	targetSurface = nil
 	draggedItem = nil
 	isDragging = false
+	isHoldingTray = false
 	draggingOnTray = nil
 end
 
@@ -170,6 +231,20 @@ local function OnMousePressed()
 		if not food then return end
 		StartDrag(food)
 	elseif isDragging and draggedItem then
+		if isHoldingTray then
+			if not targetSurface or isSurfaceOccupied(targetSurface) then
+				return -- no valid/free target, no-op
+			end
+			local tray = draggedItem
+			local surface = targetSurface
+			EndDrag()
+			isRequestPending = true
+			local ok = Net:Invoke(RemoteConfig.Food.Cooking.PlaceTrayRequest.Name, tray, surface)
+			isRequestPending = false
+			if not ok then warn('PlaceTrayRequest rejected') end
+			return
+		end
+
 		local cframe = draggedItem:GetPivot()
 		local item = draggedItem
 		local tray = draggingOnTray
@@ -187,6 +262,7 @@ local function OnMousePressed()
 end
 
 local function Update(dt)
+	if isHoldingTray then UpdateTrayTargeting() return end
 	if isDragging then DragItem() return end
 	LookForItem()
 end

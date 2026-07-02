@@ -8,4 +8,6 @@ return {
 	StartBuilding = "rbxassetid://119106439723908",
 	BuildingLoop = "rbxassetid://118838522721419",
 	EndBuilding = "rbxassetid://111035365610715",
+
+	CarryTray = "rbxassetid://140204596481100",
 }

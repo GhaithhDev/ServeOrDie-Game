@@ -4,6 +4,7 @@ return {
 			ContainerRequest = { Name = "ContainerRequest", Type = "Function" },
 			AddOnTray = { Name = "AddOnTray", Type = "Function" },
 			StartDragRequest = { Name = "StartDragRequest", Type = "Function" },
+			PlaceTrayRequest = { Name = "PlaceTrayRequest", Type = "Function" },
 			EndDrag = { Name = "EndDrag", Type = "Event" },
 		},
 		Delivery = {

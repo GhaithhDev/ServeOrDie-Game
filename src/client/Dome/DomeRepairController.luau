@@ -89,7 +89,8 @@ function DomeRepairController.Start(Controllers)
 
 		local toDome = dome.Position - root.Position
 		local dist = toDome.Magnitude
-		if (dist - dome.Size.X / 2) > DomeConfig.REPAIR_RANGE then
+		local isInside = dist < dome.Size.X / 2
+		if (dist - dome.Size.X / 2) > DomeConfig.REPAIR_RANGE or isInside then
 			return false
 		end
 		if dist < 1e-3 then
