@@ -13,6 +13,34 @@ local DragFoodService = {}
 local AnimationService = nil
 local OrdersService = nil
 local TablesService = nil
+local ActionLockService = nil
+
+local hookedPlayers = {} -- [Player] = true, guards against double-hooking Died per player
+
+-- A mid-drag death fires none of the DraggingPlayerId-clearing paths below
+-- (those all require a live client to send a follow-up request) -- without
+-- this, the ActionLock's "Food" hold would survive death and permanently
+-- block Gun/Dome for the rest of that player's session.
+local function ensureHooked(player: Player)
+	if hookedPlayers[player] then
+		return
+	end
+	hookedPlayers[player] = true
+
+	local function hookCharacter(character: Model)
+		local humanoid = character:FindFirstChildOfClass("Humanoid")
+		if humanoid then
+			humanoid.Died:Connect(function()
+				ActionLockService.Release(player, "Food")
+			end)
+		end
+	end
+
+	player.CharacterAdded:Connect(hookCharacter)
+	if player.Character then
+		hookCharacter(player.Character)
+	end
+end
 
 local function GetTrayDescendant(object)
 	while object do
@@ -38,6 +66,120 @@ local function GetOccupyingTray(surfacePart: BasePart): Model?
 	local value = surfacePart:FindFirstChild(SHARED_NAMES.ObjectValues.TRAY_OCCUPIED_VALUE_NAME)
 	return value and (value :: ObjectValue).Value :: Model?
 end
+DragFoodService.GetOccupyingTray = GetOccupyingTray
+
+-- Trays (and whatever gets placed on one) can end up carried by a waiter
+-- walking through the dome shield, same as a player -- put them in the same
+-- collision group so they never collide with it, matching CollisionsGroups'
+-- treatment of player characters.
+local function SetDomePassthroughCollision(item: Instance)
+	if item:IsA("BasePart") then
+		item.CollisionGroup = "Players"
+	end
+	for _, d in item:GetDescendants() do
+		if d:IsA("BasePart") then
+			d.CollisionGroup = "Players"
+		end
+	end
+end
+DragFoodService.SetDomePassthroughCollision = SetDomePassthroughCollision
+
+-- Attaches a tray to character's carrying arm: non-collidable/unanchored/massless,
+-- non-PrimaryPart descendants welded to PrimaryPart, a RigidConstraint from the
+-- character's "Right Arm"/"RightGripAttachment" to the tray's PrimaryPart, plus
+-- the carry animation. Shared by player pickup (ValidateStartDragRequest) and
+-- WaiterService (same R6 rig, same carry mechanic, no separate implementation).
+function DragFoodService.AttachTrayToArm(tray: Model, character: Model)
+	local primaryPart = tray.PrimaryPart :: BasePart
+	local rightArm = character:FindFirstChild("Right Arm") :: BasePart?
+	local gripAttachment = rightArm and rightArm:FindFirstChild("RightGripAttachment")
+
+	-- Checked before any mutation (same "validate fully first" discipline as
+	-- ValidatePlaceTrayRequest) so a rig missing these -- e.g. a future
+	-- non-R6 customer template used by WaiterService, not just players --
+	-- fails loudly instead of leaving the tray half-transformed.
+	if not (rightArm and gripAttachment) then
+		warn("DragFoodService.AttachTrayToArm: no Right Arm/RightGripAttachment on", character:GetFullName())
+		return
+	end
+
+	for _, d in tray:GetDescendants() do
+		if d:IsA('BasePart') then
+			d.CanCollide = false
+			d.CanQuery = false
+			d.Anchored = false
+			d.Massless = true
+			if d ~= primaryPart then
+				local weld = d:FindFirstChildWhichIsA("WeldConstraint") or Instance.new("WeldConstraint")
+				weld.Part0 = primaryPart
+				weld.Part1 = d
+				weld.Parent = d
+			end
+		end
+	end
+	local rigidConstraint = primaryPart:FindFirstChildWhichIsA("RigidConstraint") or Instance.new("RigidConstraint")
+	rigidConstraint.Attachment0 = gripAttachment :: Attachment
+	rigidConstraint.Attachment1 = primaryPart:FindFirstChildWhichIsA("Attachment")
+	rigidConstraint.Parent = rightArm
+	AnimationService.Play(character, "CarryTray", true, Enum.AnimationPriority.Action)
+end
+
+-- Detaches a tray from a character's arm: destroys the RigidConstraint (found by
+-- Attachment1 match), stops the carry animation, destroys internal welds, resets
+-- Massless. Deliberately does NOT touch CanCollide/Anchored -- that's owned by
+-- whatever positions the tray next (see SnapTrayOntoSurface), per the physics-
+-- ordering fix: re-enabling collision before the tray is repositioned, while it
+-- still overlaps the character, triggers a depenetration launch.
+function DragFoodService.DetachTrayFromArm(tray: Model, character: Model?)
+	local primaryPart = tray.PrimaryPart :: BasePart
+	local trayAttachment = primaryPart:FindFirstChildWhichIsA("Attachment")
+	local rightArm = character and character:FindFirstChild("Right Arm")
+	if rightArm and trayAttachment then
+		for _, inst in rightArm:GetChildren() do
+			if inst:IsA("RigidConstraint") and inst.Attachment1 == trayAttachment then
+				inst:Destroy()
+				break
+			end
+		end
+	end
+	if character then
+		AnimationService.Stop(character, "CarryTray", 0.2)
+	end
+
+	for _, d in tray:GetDescendants() do
+		if d:IsA('BasePart') then
+			d.Massless = false
+			local weld = d:FindFirstChildWhichIsA("WeldConstraint")
+			if weld then
+				weld:Destroy()
+			end
+		end
+	end
+end
+
+-- Moves an already-detached tray onto a food surface and restores its resting
+-- physics state, then records the occupancy cross-links both ways. Must only be
+-- called once the tray is no longer arm-attached (see DetachTrayFromArm) --
+-- moving it into its final position while still overlapping a dynamic body is
+-- what caused the original depenetration-launch bug.
+function DragFoodService.SnapTrayOntoSurface(tray: Model, surfacePart: BasePart)
+	local _, surfaceYaw, _ = surfacePart.CFrame:ToOrientation()
+	local traySize = tray:GetExtentsSize()
+	local snapHeight = surfacePart.Size.Y / 2 + traySize.Y / 2 + DragConfigs.TRAY_SURFACE_CLEARANCE
+	local finalCFrame = CFrame.new(surfacePart.Position + Vector3.new(0, snapHeight, 0)) * CFrame.Angles(0, surfaceYaw, 0)
+
+	tray:PivotTo(finalCFrame)
+
+	for _, d in tray:GetDescendants() do
+		if d:IsA('BasePart') then
+			d.CanQuery = true
+			d.Anchored = true
+		end
+	end
+
+	getOrCreateObjectValue(surfacePart, SHARED_NAMES.ObjectValues.TRAY_OCCUPIED_VALUE_NAME).Value = tray
+	getOrCreateObjectValue(tray, SHARED_NAMES.ObjectValues.TRAY_SURFACE_VALUE_NAME).Value = surfacePart
+end
 
 local function ValidateStartDragRequest(player: Player, item)
 	local char = player.Character
@@ -56,6 +198,17 @@ local function ValidateStartDragRequest(player: Player, item)
 	end
 
 	local tray = GetTrayDescendant(item)
+	if tray and tray:GetAttribute(SHARED_NAMES.Attributes.WAITER_CLAIM_ATTRIBUTE) then
+		warn("request rejected; tray is claimed by a waiter")
+		return
+	end
+
+	ensureHooked(player)
+	if not ActionLockService.TryAcquire(player, "Food") then
+		warn("request rejected; player is busy with another action")
+		return
+	end
+
 	if tray then
 		item.Parent = tray.Parent
 	end
@@ -71,25 +224,7 @@ local function ValidateStartDragRequest(player: Player, item)
 			(surfaceValue :: ObjectValue).Value = nil
 		end
 
-		for _, d in item:GetDescendants() do
-			if d:IsA('BasePart') then
-				d.CanCollide = false
-				d.CanQuery = false
-				d.Anchored = false
-				d.Massless = true
-				if d ~= item.PrimaryPart then
-					local weld = d:FindFirstChildWhichIsA("WeldConstraint") or Instance.new("WeldConstraint")
-					weld.Part0 = item.PrimaryPart
-					weld.Part1 = d
-					weld.Parent = d
-				end
-			end
-		end
-		local rigidConstraint = item.PrimaryPart:FindFirstChildWhichIsA("RigidConstraint") or Instance.new("RigidConstraint")
-		rigidConstraint.Attachment0 = char:FindFirstChild("Right Arm"):FindFirstChild("RightGripAttachment")
-		rigidConstraint.Attachment1 = item.PrimaryPart:FindFirstChildWhichIsA("Attachment")
-		rigidConstraint.Parent = char:FindFirstChild("Right Arm")
-		AnimationService.Play(char, "CarryTray", true, Enum.AnimationPriority.Action)
+		DragFoodService.AttachTrayToArm(item, char)
 	end
 
 	item:SetAttribute("OriginalCFrame", item:GetPivot())
@@ -113,6 +248,7 @@ local function ValidateEndDragRequest(player: Player, item, cframe)
 	end
 
 	item:SetAttribute("DraggingPlayerId", nil)
+	ActionLockService.Release(player, "Food")
 	item:PivotTo(cframe)
 
 	return true
@@ -133,66 +269,25 @@ local function ValidatePlaceTrayRequest(player: Player, tray: Model, surfacePart
 		or not surfacePart:GetAttribute(SHARED_NAMES.Attributes.FOOD_SURFACE_ATTRIBUTE) then
 		warn("invalid food surface")
 		tray:SetAttribute("DraggingPlayerId", nil)
+		ActionLockService.Release(player, "Food")
 		return
 	end
 	if GetOccupyingTray(surfacePart) then
 		warn("food surface already has a tray")
 		tray:SetAttribute("DraggingPlayerId", nil)
+		ActionLockService.Release(player, "Food")
 		return
 	end
 
-	local primaryPart = tray.PrimaryPart :: BasePart
-	local trayAttachment = primaryPart:FindFirstChildWhichIsA("Attachment")
-	local char = player.Character
-	local rightArm = char and char:FindFirstChild("Right Arm")
-	if rightArm and trayAttachment then
-		for _, inst in rightArm:GetChildren() do
-			if inst:IsA("RigidConstraint") and inst.Attachment1 == trayAttachment then
-				inst:Destroy()
-				break
-			end
-		end
-	end
-	if char then
-		AnimationService.Stop(char, "CarryTray", 0.2)
-	end
+	-- 1-2) Detach from the player's arm (destroy RigidConstraint, stop CarryTray,
+	-- destroy internal welds, reset Massless) while it's still non-collidable.
+	DragFoodService.DetachTrayFromArm(tray, player.Character)
 
-	-- 2) Destroy the tray's own internal welds and reset Massless — safe now that
-	-- the tray is no longer linked to the character.
-	for _, d in tray:GetDescendants() do
-		if d:IsA('BasePart') then
-			d.Massless = false
-			local weld = d:FindFirstChildWhichIsA("WeldConstraint")
-			if weld then
-				weld:Destroy()
-			end
-		end
-	end
-
-	-- 3) Move the tray to its resting spot WHILE STILL NON-COLLIDABLE. At this
-	-- point it's still sitting at its held position, directly overlapping the
-	-- character — re-enabling CanCollide before this move would make it solid
-	-- and (per the next step) immovable while overlapping a still-dynamic body,
-	-- which triggers a depenetration launch independent of the constraint issue.
-	local _, surfaceYaw, _ = surfacePart.CFrame:ToOrientation()
-	local traySize = tray:GetExtentsSize()
-	local snapHeight = surfacePart.Size.Y / 2 + traySize.Y / 2 + DragConfigs.TRAY_SURFACE_CLEARANCE
-	local finalCFrame = CFrame.new(surfacePart.Position + Vector3.new(0, snapHeight, 0)) * CFrame.Angles(0, surfaceYaw, 0)
-
+	-- 3-4) Move to its resting spot and restore CanQuery/Anchored, still while
+	-- non-collidable at the start of this step — see SnapTrayOntoSurface.
 	tray:SetAttribute("DraggingPlayerId", nil)
-	tray:PivotTo(finalCFrame)
-
-	-- 4) Only now, resting in its final position with nothing to overlap, restore
-	-- CanCollide/CanQuery/Anchored.
-	for _, d in tray:GetDescendants() do
-		if d:IsA('BasePart') then
-			d.CanQuery = true
-			d.Anchored = true
-		end
-	end
-
-	getOrCreateObjectValue(surfacePart, SHARED_NAMES.ObjectValues.TRAY_OCCUPIED_VALUE_NAME).Value = tray
-	getOrCreateObjectValue(tray, SHARED_NAMES.ObjectValues.TRAY_SURFACE_VALUE_NAME).Value = surfacePart
+	ActionLockService.Release(player, "Food")
+	DragFoodService.SnapTrayOntoSurface(tray, surfacePart)
 
 	local table = TablesService.GetTableByDeliverySurface(surfacePart)
 	if table then
@@ -252,12 +347,28 @@ local function ValidateAddOnTrayRequest(player, item: Model, itemCFrame, tray)
             warn("No original CFrame found for item; can't reset position")
         end
 		item:SetAttribute("DraggingPlayerId", nil)
+		ActionLockService.Release(player, "Food")
 		return
 	end
 
 	item.Parent = tray
 	item:PivotTo(itemCFrame)
 	item:SetAttribute("DraggingPlayerId", nil)
+	ActionLockService.Release(player, "Food")
+	SetDomePassthroughCollision(item)
+
+	-- If the tray itself is currently held (AttachTrayToArm already ran and
+	-- won't run again until it's picked up fresh), this item missed that
+	-- pass -- match its CanQuery state so it isn't independently query-able
+	-- while the rest of the tray it's now part of is in-hand.
+	if tray:GetAttribute("DraggingPlayerId") then
+		for _, d in item:GetDescendants() do
+			if d:IsA("BasePart") then
+				d.CanQuery = false
+			end
+		end
+	end
+
 	return true
 end
 
@@ -272,6 +383,12 @@ function DragFoodService.Start(Services)
 	OrdersService = Services.OrdersService
 	TablesService = Services.TablesService
 	AnimationService = Services.AnimationService
+	ActionLockService = Services.ActionLockService
+
+	local tray = workspace:FindFirstChild("Tray")
+	if tray then
+		SetDomePassthroughCollision(tray)
+	end
 end
 
 return DragFoodService

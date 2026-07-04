@@ -34,5 +34,7 @@ return {
 
 	Match = {
 		MatchResult = { Name = "MatchResult", Type = "Event" },
+		ShowAppointingUI = { Name = "ShowAppointingUI", Type = "Event" }, -- server -> one client, arg: show (boolean)
+		AppointmentChoice = { Name = "AppointmentChoice", Type = "Event" }, -- client -> server, arg: choice string
 	},
 }

@@ -1,5 +1,5 @@
 return {
-	MAX_HEALTH = 1000, -- placeholder, tune freely
+	MAX_HEALTH = 2000, -- placeholder, tune freely
 
 	REPAIR_RANGE = 5, -- studs from the dome's surface within which repair is allowed
 	REPAIR_LOOK_ANGLE = 35, -- degrees; half-angle cone tolerance for "looking at" the dome

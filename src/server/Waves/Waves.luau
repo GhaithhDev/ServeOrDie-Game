@@ -12,7 +12,7 @@ function Waves.StartSpawning()
 	if spawning then
 		return
 	end
-	spawning = true
+	--spawning = true
 
 	task.spawn(function()
 		task.wait(5)

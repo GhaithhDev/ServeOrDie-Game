@@ -27,6 +27,7 @@ local destroyed = false
 
 local MatchService = nil
 local AnimationService = nil
+local ActionLockService = nil
 
 local repairing = {} -- [Player] = { active: boolean } -- active only once BuildingLoop has actually started
 local hookedPlayers = {} -- [Player] = true, guards against double-hooking CharacterAdded/Died per player
@@ -66,12 +67,14 @@ local function ensureHooked(player: Player)
 		if humanoid then
 			humanoid.Died:Connect(function()
 				repairing[player] = nil
+				ActionLockService.Release(player, "Dome")
 			end)
 		end
 	end
 
 	player.CharacterAdded:Connect(function(character)
 		repairing[player] = nil
+		ActionLockService.Release(player, "Dome")
 		hookCharacter(character)
 	end)
 
@@ -112,6 +115,9 @@ function DomeService.StartRepair(player: Player)
 	if not isEligible(player) then
 		return
 	end
+	if not ActionLockService.TryAcquire(player, "Dome") then
+		return
+	end
 
 	ensureHooked(player)
 	repairing[player] = { active = false }
@@ -135,6 +141,7 @@ function DomeService.StopRepair(player: Player)
 		return
 	end
 	repairing[player] = nil
+	ActionLockService.Release(player, "Dome")
 
 	local character = player.Character
 	if character and session.active and AnimationService then
@@ -146,6 +153,7 @@ end
 function DomeService.Start(Services)
 	MatchService = Services.MatchService
 	AnimationService = Services.AnimationService
+	ActionLockService = Services.ActionLockService
 end
 
 function DomeService.Init()

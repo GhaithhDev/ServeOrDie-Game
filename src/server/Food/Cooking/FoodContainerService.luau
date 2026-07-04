@@ -9,6 +9,7 @@ local RemoteConfig = require(ReplicatedStorage.Shared.Configs.RemoteConfig)
 local Net = require(ReplicatedStorage.Shared.Packages.Net)
 
 local FoodContainerService = {}
+local ActionLockService = nil
 
 function FoodContainerService.GivePlayerFoodItem(player, crate)
 	if typeof(crate) ~= "Instance" or not crate:IsA("BasePart") then
@@ -31,6 +32,15 @@ function FoodContainerService.GivePlayerFoodItem(player, crate)
 		return
 	end
 
+	-- A second grant path alongside DragFoodService.ValidateStartDragRequest
+	-- (this is what powers the client's "pick up food from a crate" branch) --
+	-- needs its own acquire so a modified client calling ContainerRequest
+	-- directly can't bypass the lock DragFoodService enforces on the other path.
+	if not ActionLockService.TryAcquire(player, "Food") then
+		warn("ContainerService: request rejected; player is busy with another action")
+		return
+	end
+
 	local food = template:Clone()
 	local spawnY = crate.Position.Y + crate.Size.Y / 2 + food:GetExtentsSize().Y / 2 + 0.5
 	local spawnPos = Vector3.new(crate.Position.X, spawnY, crate.Position.Z)
@@ -45,6 +55,10 @@ end
 
 function FoodContainerService.Init()
 	Net:Handle(RemoteConfig.Food.Cooking.ContainerRequest.Name, FoodContainerService.GivePlayerFoodItem)
+end
+
+function FoodContainerService.Start(Services)
+	ActionLockService = Services.ActionLockService
 end
 
 return FoodContainerService

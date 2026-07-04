@@ -36,6 +36,7 @@ end
 
 function DomeRepairController.Start(Controllers)
 	local AnimationController = Controllers.AnimationController
+	local ActionLockController = Controllers.ActionLockController
 
 	local screenGui = Instance.new("ScreenGui")
 	screenGui.Name = "DomeRepairUI"
@@ -106,6 +107,9 @@ function DomeRepairController.Start(Controllers)
 		if isRepairing or not isEligible then
 			return
 		end
+		if not ActionLockController.TryAcquire("Dome") then
+			return
+		end
 		isRepairing = true
 		Net:RemoteEvent(RemoteConfig.Dome.RepairStarted.Name):FireServer()
 	end
@@ -115,6 +119,7 @@ function DomeRepairController.Start(Controllers)
 			return
 		end
 		isRepairing = false
+		ActionLockController.Release("Dome")
 		Net:RemoteEvent(RemoteConfig.Dome.RepairStopped.Name):FireServer()
 	end
 

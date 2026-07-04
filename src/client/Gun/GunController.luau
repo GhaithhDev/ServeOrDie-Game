@@ -16,7 +16,17 @@ local mouse  = player:GetMouse()
 
 local GunController = {}
 
-function GunController.Start()
+local currentTool = nil
+
+-- Exposed so other controllers (e.g. AimController) can react to live gun
+-- equip state without owning their own Tool.Equipped bookkeeping.
+function GunController.IsGunEquipped(): boolean
+	return currentTool ~= nil
+end
+
+function GunController.Start(Controllers)
+	local ActionLockController = Controllers.ActionLockController
+
 	-- IgnoreGuiInset = true so UDim2 offsets are in absolute screen space,
 	-- matching GetMouseLocation() and ScreenPointToRay's coordinate space.
 	local screenGui             = Instance.new("ScreenGui")
@@ -104,7 +114,6 @@ function GunController.Start()
 		return dirs
 	end
 
-	local currentTool  = nil
 	local lastShotTime = 0
 	local toolConns    = {}
 
@@ -146,6 +155,22 @@ function GunController.Start()
 
 	local function equip(tool)
 		if not tool:GetAttribute("GunType") then return end
+
+		if not ActionLockController.TryAcquire("Gun") then
+			-- Already physically parented into the character by native
+			-- Roblox equip (backpack/hotbar) before this fires -- bounce it
+			-- straight back out rather than doing any of the crosshair/fire
+			-- wiring below. UnequipTools() (not a targeted reparent) also
+			-- cleans up a cheat client that force-parented multiple guns at
+			-- once to bypass the normal one-at-a-time equip flow.
+			local character = tool.Parent
+			local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+			if humanoid then
+				humanoid:UnequipTools()
+			end
+			return
+		end
+
 		currentTool = tool
 		UserInputService.MouseIconEnabled = false
 		screenGui.Enabled = true
@@ -160,11 +185,18 @@ function GunController.Start()
 		for _, c in ipairs(toolConns) do c:Disconnect() end
 		toolConns = {}
 		currentTool = nil
+		ActionLockController.Release("Gun")
 		UserInputService.MouseIconEnabled = true
 		screenGui.Enabled = false
 	end
 
 	local function setupCharacter(char)
+		-- Respawn safety net: a tool not cleanly leaving a dying character
+		-- before ChildRemoved fires would otherwise leave currentTool (and
+		-- the shared lock) stuck holding "Gun" forever.
+		currentTool = nil
+		ActionLockController.Release("Gun")
+
 		char.ChildAdded:Connect(function(child)
 			if child:IsA("Tool") then equip(child) end
 		end)

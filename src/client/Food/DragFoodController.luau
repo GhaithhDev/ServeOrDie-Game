@@ -13,15 +13,15 @@ local OFFSET = DragConfigs.FOOD_FROM_CHARACTER_OFFSET
 --//Packages
 local Net = require(ReplicatedStorage.Shared.Packages.Net)
 
+local DragFoodController = {}
+
+local ActionLockController = nil
+
 --//Cache
 local localPlayer = Players.LocalPlayer
 local Mouse = localPlayer:GetMouse()
 local character = localPlayer.Character or localPlayer.CharacterAdded:Wait()
 local root = character:WaitForChild('HumanoidRootPart')
-localPlayer.CharacterAdded:Connect(function(newChar)
-	character = newChar
-	root = newChar:WaitForChild('HumanoidRootPart')
-end)
 
 local draggedItem = nil
 local isDragging = false
@@ -33,6 +33,19 @@ local draggingOnTray = nil
 local isRequestPending = false
 local targetSurface = nil
 local targetSurfaceHighlight = nil
+
+-- Respawn safety net: a mid-drag death leaves isDragging stuck true today
+-- (nothing else resets it), which would otherwise permanently hold the
+-- Food action lock for the rest of the session.
+localPlayer.CharacterAdded:Connect(function(newChar)
+	character = newChar
+	root = newChar:WaitForChild('HumanoidRootPart')
+	isDragging = false
+	isHoldingTray = false
+	if ActionLockController then
+		ActionLockController.Release("Food")
+	end
+end)
 
 local function GetAttributeAncestor(object, attr)
 	while object do
@@ -210,25 +223,34 @@ local function EndDrag()
 	isDragging = false
 	isHoldingTray = false
 	draggingOnTray = nil
+	ActionLockController.Release("Food")
 end
 
 local function OnMousePressed()
 	if isRequestPending then return end
 	if potentialDraggedItem and not isDragging then
+		if not ActionLockController.TryAcquire("Food") then return end
 		local itemToRequest = potentialDraggedItem
 		isRequestPending = true
 		local success = Net:Invoke(RemoteConfig.Food.Cooking.StartDragRequest.Name, itemToRequest)
 		isRequestPending = false
-		if not success then return end
+		if not success then
+			ActionLockController.Release("Food")
+			return
+		end
 		StartDrag(itemToRequest)
 	elseif potentialContainer and not isDragging then
+		if not ActionLockController.TryAcquire("Food") then return end
 		local crate = potentialContainer
 		clearContainerHighlight()
 		potentialContainer = nil
 		isRequestPending = true
 		local food = Net:Invoke(RemoteConfig.Food.Cooking.ContainerRequest.Name, crate)
 		isRequestPending = false
-		if not food then return end
+		if not food then
+			ActionLockController.Release("Food")
+			return
+		end
 		StartDrag(food)
 	elseif isDragging and draggedItem then
 		if isHoldingTray then
@@ -275,4 +297,8 @@ UserInputService.InputBegan:Connect(function(input, gpe)
 	end
 end)
 
-return {}
+function DragFoodController.Start(Controllers)
+	ActionLockController = Controllers.ActionLockController
+end
+
+return DragFoodController

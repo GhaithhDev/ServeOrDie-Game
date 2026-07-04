@@ -21,8 +21,10 @@ local MatchService = {}
 
 local Waves = nil
 local BaseZombieService = nil
+local WaiterService = nil
 local TablesService = nil
 local MatchStatsService = nil
+local AppointmentService = nil
 
 local active = false
 
@@ -83,6 +85,11 @@ function MatchService.EndMatch(reason: string)
 
 	Waves.StopSpawning()
 	BaseZombieService.RemoveAllZombies()
+	WaiterService.RemoveAllWaiters()
+	-- Resolve any in-flight appointment (and credit its coins) before the
+	-- stats snapshot below and before ResetAllTables tears down its table
+	-- out from under it.
+	AppointmentService.ResolveAllPending()
 	TablesService.StopCustomerSpawning()
 	TablesService.ResetAllTables()
 
@@ -98,8 +105,10 @@ end
 function MatchService.Start(Services)
 	Waves = Services.Waves
 	BaseZombieService = Services.BaseZombieService
+	WaiterService = Services.WaiterService
 	TablesService = Services.TablesService
 	MatchStatsService = Services.MatchStatsService
+	AppointmentService = Services.AppointmentService
 
 	active = true
 	Waves.StartSpawning()

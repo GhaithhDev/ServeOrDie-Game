@@ -33,10 +33,12 @@ TablesService._surfaceToTable = {} -- [BasePart] = Model
 
 local OrdersService = nil
 local BaseZombieService = nil
+local AppointmentService = nil
+local DragFoodService = nil
 local spawningEnabled = true
 
 -- Logging
-local DEBUG = true -- master switch: state transitions, order items, spawn/release
+local DEBUG = false -- master switch: state transitions, order items, spawn/release
 
 ------------------------------------------------------------------------
 -- LOGGING
@@ -76,21 +78,43 @@ local function getCustomersFolder(): Folder?
 	return npcs and npcs:FindFirstChild("Customers") :: Folder?
 end
 
-local function getCustomersRuntimeFolder(): Folder
-	local spawns = workspace:FindFirstChild("Spawns")
-	if not spawns then
-		spawns = Instance.new("Folder")
-		spawns.Name = "Spawns"
-		spawns.Parent = workspace
-	end
-
-	local folder = spawns:FindFirstChild("Customers")
+local function getOrCreateFolder(parent: Instance, name: string): Folder
+	local folder = parent:FindFirstChild(name)
 	if not folder then
 		folder = Instance.new("Folder")
-		folder.Name = "Customers"
-		folder.Parent = spawns
+		folder.Name = name
+		folder.Parent = parent
 	end
 	return folder :: Folder
+end
+
+local function getSpawnsFolder(): Folder
+	return getOrCreateFolder(workspace, "Spawns")
+end
+
+local function getCustomersRuntimeFolder(): Folder
+	return getOrCreateFolder(getSpawnsFolder(), "Customers")
+end
+
+-- Seat:Sit() parents a "SeatWeld" either onto the seat or the sitting
+-- character's root part; setting Humanoid.Sit = false doesn't reliably clean
+-- it up before we reparent the model, which otherwise leaves the waiter
+-- visually yanked back toward its old seat.
+local function destroySeatWeld(seat: Seat, character: Model)
+	local weld = seat:FindFirstChild("SeatWeld")
+	if not weld then
+		local root = character:FindFirstChild("HumanoidRootPart")
+		weld = root and root:FindFirstChild("SeatWeld")
+	end
+	if weld then
+		weld:Destroy()
+	end
+end
+
+-- The established "non-player friendly NPC" folder -- BaseZombieService
+-- already excludes it from LOS/candidate scans, no new folder needed.
+local function getAlliesRuntimeFolder(): Folder
+	return getOrCreateFolder(getSpawnsFolder(), "Allies")
 end
 
 -- A Model qualifies as a table iff it has Functional.Seat (a Seat) and
@@ -175,9 +199,12 @@ local function releaseCustomer(state, becomeZombie: boolean, reason: string)
 	setMode(state, TablesConfig.States.Idle, reason)
 end
 
--- Single named extension point for the future appoint-as-ally choice.
-local function handleOrderServed(state, _player: Player)
-	releaseCustomer(state, false, "order served")
+-- Order served: hand off to AppointmentService instead of releasing the
+-- customer immediately -- the delivering player's UI choice (bigger tip vs.
+-- recruiting the customer as a waiter) decides the actual outcome.
+local function handleOrderServed(state, player: Player)
+	setMode(state, TablesConfig.States.AwaitingAppointment, "order served, awaiting appointment")
+	AppointmentService.RequestAppointment(state.table, state.customer, player)
 end
 
 local function startCustomerSpawnLoop()
@@ -227,6 +254,8 @@ end
 function TablesService.Start(Services)
 	OrdersService = Services.OrdersService
 	BaseZombieService = Services.BaseZombieService
+	AppointmentService = Services.AppointmentService
+	DragFoodService = Services.DragFoodService
 
 	startCustomerSpawnLoop()
 end
@@ -278,6 +307,56 @@ function TablesService.OnOrderExpired(table: Model)
 		return
 	end
 	releaseCustomer(state, true, "order expired")
+end
+
+-- Today's old behavior verbatim: destroy the customer, back to Idle. Guarded
+-- on AwaitingAppointment (not just state existing) so a stale/late-resolving
+-- appointment can't act on a table that's already moved on -- e.g. match end
+-- or the customer dying reset it back to Idle (and possibly re-hosted a new
+-- customer) while the appointment was still pending.
+function TablesService.ResolveAppointment_NoAppoint(table: Model)
+	local state = TablesService._tables[table]
+	if not state or state.mode ~= TablesConfig.States.AwaitingAppointment then
+		return
+	end
+	releaseCustomer(state, false, "no appoint")
+end
+
+-- Hands off the *live* customer instead of destroying it: releases it from
+-- its seat and reparents it into workspace.Spawns.Allies for WaiterService
+-- to take over. state.trove:Clean() correctly disconnects the
+-- Humanoid.Died -> releaseCustomer hook from HostCustomer -- that death is
+-- no longer this table's concern once it's a waiter.
+--
+-- Guarded on AwaitingAppointment for the same reason as ResolveAppointment_NoAppoint:
+-- without it, a stale/late-resolving appointment could hand off whatever new
+-- customer has since been re-hosted at this table, mid-order.
+function TablesService.ResolveAppointment_Waiter(table: Model): Model?
+	local state = TablesService._tables[table]
+	if not state or state.mode ~= TablesConfig.States.AwaitingAppointment or not state.customer then
+		return nil
+	end
+
+	local customer = state.customer
+	local humanoid = customer:FindFirstChildOfClass("Humanoid")
+	if humanoid then
+		humanoid.Sit = false
+	end
+	destroySeatWeld(state.seat, customer)
+
+	-- Customers default to whatever collision group keeps them contained at
+	-- their table; the waiter now needs to walk freely (including through
+	-- the dome shield) exactly like a player does.
+	DragFoodService.SetDomePassthroughCollision(customer)
+
+	customer.Parent = getAlliesRuntimeFolder()
+
+	state.customer = nil
+	state.orderId = nil
+	state.trove:Clean()
+	setMode(state, TablesConfig.States.Idle, "handed off as waiter")
+
+	return customer
 end
 
 function TablesService.GetTableByDeliverySurface(part: BasePart): Model?

@@ -8,6 +8,7 @@ local mouse  = player:GetMouse()
 local AimController = {}
 
 local currentConn = nil
+local GunController = nil
 
 local function setupCharacter(character)
 	if currentConn then
@@ -18,9 +19,16 @@ local function setupCharacter(character)
 	local humanoid = character:WaitForChild("Humanoid")
 	local rootPart = character:WaitForChild("HumanoidRootPart")
 
-	humanoid.AutoRotate = false
-
 	currentConn = RunService.RenderStepped:Connect(function()
+		local equipped = GunController.IsGunEquipped()
+		-- Only exclusive to gun-equipped: otherwise restore Roblox's default
+		-- rotate-to-movement-direction behavior instead of freezing the
+		-- character facing wherever it last aimed.
+		humanoid.AutoRotate = not equipped
+		if not equipped then
+			return
+		end
+
 		local aimPos     = mouse.Hit.Position
 		local rootPos    = rootPart.Position
 		local lookTarget = Vector3.new(aimPos.X, rootPos.Y, aimPos.Z)
@@ -31,7 +39,9 @@ local function setupCharacter(character)
 	end)
 end
 
-function AimController.Start()
+function AimController.Start(Controllers)
+	GunController = Controllers.GunController
+
 	player.CharacterAdded:Connect(setupCharacter)
 	if player.Character then
 		task.spawn(setupCharacter, player.Character)

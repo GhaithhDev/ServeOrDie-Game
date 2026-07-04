@@ -23,18 +23,17 @@
 	This single rule subsumes every exit condition you listed: "someone closer", "target died",
 	"target entered dome", "target too far" all fall out of re-picking the closest valid target
 	(dead / in-dome candidates are filtered out) and comparing it to the dome each cycle.
+
+	Movement/spawn/despawn/loop plumbing lives in PathfindingAgent (shared with WaiterService);
+	everything below is zombie-specific decision logic layered on top of it.
 ]]
 
 --//Services
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local PathfindingService = game:GetService("PathfindingService")
-local RunService = game:GetService("RunService")
 local Players = game:GetService("Players")
 
 --//Packages
-local Packages = ReplicatedStorage.Shared.Packages
-local SimplePath = require(Packages.SimplePath)
-local Trove = require(Packages.Trove)
+local PathfindingAgent = require(script.Parent.Parent.PathfindingAgent)
 
 --//Configs
 local CoinsConfig = require(ReplicatedStorage.Shared.Configs.Coins.CoinsConfig)
@@ -53,14 +52,6 @@ local DomeService = nil
 ------------------------------------------------------------------------
 -- CONFIG
 ------------------------------------------------------------------------
-
-local AGENT_PARAMS = {
-	AgentRadius = 2,
-	AgentHeight = 5,
-	AgentCanJump = true,
-	AgentCanClimb = false,
-	WaypointSpacing = 4,
-}
 
 -- Cadences
 local THINK_INTERVAL_MIN = 0.40 -- target selection / path-length / state decision (randomized -> staggers the horde)
@@ -81,29 +72,9 @@ local ZOMBIE_ATTACK_THRESHOLD  = 25 -- AttackingDome -> Chasing when a target's 
 local STOP_CHASE_DISTANCE      = 40  -- if a target is this far away, stop chasing
 local ARRIVE_EPSILON           = 2  -- treated as "arrived at dome point"
 
--- Horde safety valve: soft cap on heavy path computes per frame across ALL zombies.
-local GLOBAL_COMPUTE_BUDGET = 8
-
 -- Logging
-local DEBUG         = true  -- master switch: state transitions, target switches, attacks, spawn/death
+local DEBUG         = false  -- master switch: state transitions, target switches, attacks, spawn/death
 local DEBUG_VERBOSE = false -- per-tick chatter: LOS-steer vs pathfind, repaths, rate-limit errors
-
-------------------------------------------------------------------------
--- GLOBAL COMPUTE BUDGET (soft, refilled each Heartbeat)
-------------------------------------------------------------------------
-
-local computeTokens = GLOBAL_COMPUTE_BUDGET
-RunService.Heartbeat:Connect(function()
-	computeTokens = GLOBAL_COMPUTE_BUDGET
-end)
-
-local function takeComputeToken(): boolean
-	if computeTokens > 0 then
-		computeTokens -= 1
-		return true
-	end
-	return false
-end
 
 ------------------------------------------------------------------------
 -- LOGGING
@@ -184,35 +155,7 @@ end
 -- only the dome + static world can break line of sight. Without this, a dense horde would
 -- block its own LOS and everyone would needlessly pathfind.
 local function buildLosParams(zombieModel: Model): RaycastParams
-	local params = RaycastParams.new()
-	params.FilterType = Enum.RaycastFilterType.Exclude
-
-	local exclude = { zombieModel }
-
-	local zombiesFolder = workspace:FindFirstChild("Zombies")
-	if zombiesFolder then
-		table.insert(exclude, zombiesFolder)
-	end
-
-	local spawns = workspace:FindFirstChild("Spawns")
-	local allies = spawns and spawns:FindFirstChild("Allies")
-	if allies then
-		table.insert(exclude, allies)
-	end
-
-	for _, plr in Players:GetPlayers() do
-		if plr.Character then
-			table.insert(exclude, plr.Character)
-		end
-	end
-
-	params.FilterDescendantsInstances = exclude
-	return params
-end
-
-local function hasLineOfSight(fromPos: Vector3, toPos: Vector3, params: RaycastParams): boolean
-	local result = workspace:Raycast(fromPos, toPos - fromPos, params)
-	return result == nil -- nothing solid (dome / world) in the way
+	return PathfindingAgent.BuildLosParams(zombieModel, PathfindingAgent.BuildDefaultExcludeList())
 end
 
 -- Sum of the computed path's waypoint segments. Returns nil if no path.
@@ -242,10 +185,10 @@ end
 --                 distance for this cycle if no token is available - it's a lower bound and
 --                 self-corrects next cycle)
 local function pathAwareDistance(state, fromPos: Vector3, targetPos: Vector3, losParams: RaycastParams): number
-	if hasLineOfSight(fromPos, targetPos, losParams) then
+	if PathfindingAgent.HasLineOfSight(state.root.CFrame, targetPos, losParams) then
 		return (targetPos - fromPos).Magnitude
 	end
-	if not takeComputeToken() then
+	if not PathfindingAgent.TakeComputeToken() then
 		return (targetPos - fromPos).Magnitude
 	end
 	return getPathLength(state.measurePath, fromPos, targetPos) or math.huge
@@ -285,14 +228,6 @@ local function getCandidates(domeCenter: Vector3, domeRadius: number): { BasePar
 	end
 
 	return list
-end
-
-local function stopPath(state)
-	if state.path.Status == "Active" then
-		pcall(function()
-			state.path:Stop()
-		end)
-	end
 end
 
 ------------------------------------------------------------------------
@@ -362,34 +297,6 @@ end
 -- LOCOMOTE: move / steer / attack (runs more often than think)
 ------------------------------------------------------------------------
 
--- Shared move helper: LOS clear -> steer straight (cheap, tracks moving targets);
--- LOS blocked -> SimplePath, recomputed only when stale or inactive.
-local function moveToward(state, toPos: Vector3)
-	local pos = state.root.Position
-	local losParams = state._losParams or buildLosParams(state.model)
-
-	if hasLineOfSight(pos, toPos, losParams) then
-		if state.path.Status == "Active" then
-			logVerbose(state, "LOS clear -> switching to direct steer (stopping path)")
-		end
-		stopPath(state)
-		state.humanoid:MoveTo(toPos)
-	else
-		local moved = (toPos - (state.lastPathTarget or Vector3.zero)).Magnitude
-		if state.path.Status ~= "Active" or moved > REPATH_DISTANCE then
-			if takeComputeToken() then
-				logVerbose(state, ("LOS blocked -> pathfinding (target drifted %.1f studs)"):format(moved))
-				state.lastPathTarget = toPos
-				pcall(function()
-					state.path:Run(toPos)
-				end)
-			else
-				logVerbose(state, "LOS blocked -> repath wanted but compute budget empty, holding current path")
-			end
-		end
-	end
-end
-
 local function locomote(state)
 	local root = state.root
 	if not root or not root.Parent then
@@ -406,7 +313,7 @@ local function locomote(state)
 		if not (target and target.Parent) then
 			return -- target gone; next think re-picks
 		end
-		moveToward(state, target.Position)
+		PathfindingAgent.MoveToward(state, target.Position, { repathDistance = REPATH_DISTANCE })
 
 		-- damage on contact
 		if (target.Position - root.Position).Magnitude <= ATTACK_RANGE then
@@ -423,11 +330,11 @@ local function locomote(state)
 
 	elseif state.mode == "WalkingToDome" then
 		if state.domeTargetPosition then
-			moveToward(state, state.domeTargetPosition)
+			PathfindingAgent.MoveToward(state, state.domeTargetPosition, { repathDistance = REPATH_DISTANCE })
 		end
 
 	elseif state.mode == "AttackingDome" then
-		stopPath(state)
+		PathfindingAgent.StopPath(state)
 		if now - (state.lastDomeAttack or 0) >= ZombiesConfig.DOME_ATTACK_INTERVAL then
 			state.lastDomeAttack = now
 			log(state, "ATTACK: damaging dome")
@@ -459,37 +366,6 @@ local function locomote(state)
 end
 
 ------------------------------------------------------------------------
--- PER-ZOMBIE AI LOOP
-------------------------------------------------------------------------
-
-local function runLoop(state)
-	-- random phase so a wave spawned on the same frame doesn't think in lockstep
-	state._lastThink = os.clock() - math.random() * state.thinkInterval
-
-	while state._alive do
-		if not state.model.Parent then
-			break
-		end
-
-		local now = os.clock()
-		if now - state._lastThink >= state.thinkInterval then
-			state._lastThink = now
-			local ok, err = pcall(think, state)
-			if not ok then
-				warn("[Zombie] think error:", err)
-			end
-		end
-
-		local ok2, err2 = pcall(locomote, state)
-		if not ok2 then
-			warn("[Zombie] locomote error:", err2)
-		end
-
-		task.wait(LOCOMOTION_STEP)
-	end
-end
-
-------------------------------------------------------------------------
 -- SERVICE
 ------------------------------------------------------------------------
 
@@ -497,15 +373,8 @@ local BaseZombieService = {}
 BaseZombieService._zombies = {} -- [Model] = state
 
 function BaseZombieService.AddZombie(spawnCFrame: CFrame?): Model
-	local model = BaseZombie:Clone()
-
 	nextZombieId += 1
 	local id = nextZombieId
-	model.Name = "Zombie_" .. id
-
-	if not model.PrimaryPart then
-		model.PrimaryPart = model:FindFirstChild("HumanoidRootPart") :: BasePart
-	end
 
 	local zombiesFolder = workspace:FindFirstChild("Zombies")
 	if not zombiesFolder then
@@ -513,92 +382,58 @@ function BaseZombieService.AddZombie(spawnCFrame: CFrame?): Model
 		zombiesFolder.Name = "Zombies"
 		zombiesFolder.Parent = workspace
 	end
-	model.Parent = zombiesFolder
 
-	if spawnCFrame then
-		model:PivotTo(spawnCFrame)
-	end
-
-	local root = model.PrimaryPart
-	pcall(function()
-		root:SetNetworkOwner(nil) -- server-authoritative movement (SimplePath also does this on :Run)
-	end)
-
-	local trove = Trove.new()
-	local path = SimplePath.new(model, AGENT_PARAMS)
-	trove:Add(path)
-	local measurePath = PathfindingService:CreatePath(AGENT_PARAMS)
-	trove:Add(measurePath)
-
-	local state = {
-		model = model,
-		id = id,
-		tag = model.Name,
-		humanoid = model:FindFirstChildOfClass("Humanoid"),
-		root = root,
-		path = path,
-		measurePath = measurePath,
-		trove = trove,
-
-		mode = "WalkingToDome", -- corrected by the first think
-		target = nil,
-		domeTargetPosition = nil,
-		lastPathTarget = nil,
-		_losParams = nil,
-
-		thinkInterval = THINK_INTERVAL_MIN + math.random() * (THINK_INTERVAL_MAX - THINK_INTERVAL_MIN),
-		_alive = true,
-	}
-
-	-- in-progress path got obstructed -> force a fresh path next locomote step
-	trove:Connect(path.Blocked, function()
-		logVerbose(state, "PATH: blocked mid-route, forcing repath")
-		state.lastPathTarget = nil
-	end)
-
-	-- SimplePath errors (LimitReached fires often due to TIME_VARIANCE, hence verbose)
-	trove:Connect(path.Error, function(errorType)
-		logVerbose(state, "PATH error: " .. tostring(errorType))
-	end)
-
-	-- self-cleanup on death
-	if state.humanoid then
-		trove:Connect(state.humanoid.Died, function()
-			log(state, "DIED")
+	local state = PathfindingAgent.SpawnNPC({
+		template = BaseZombie,
+		name = "Zombie_" .. id,
+		parent = zombiesFolder,
+		spawnCFrame = spawnCFrame,
+		needsMeasurePath = true, -- pathAwareDistance/getPathLength compare candidates by real path length
+		registry = BaseZombieService._zombies,
+		onDied = function(deadState)
+			log(deadState, "DIED")
 			if CoinsService then
-				CoinsService.DropCoins(state.root.Position, CoinsConfig.ZOMBIE_KILL_REWARD, model)
+				CoinsService.DropCoins(deadState.root.Position, CoinsConfig.ZOMBIE_KILL_REWARD, deadState.model)
 			end
 			if MatchStatsService then
-				local killerUserId = state.humanoid:GetAttribute("LastAttackerUserId")
+				local killerUserId = deadState.humanoid:GetAttribute("LastAttackerUserId")
 				local killer = killerUserId and Players:GetPlayerByUserId(killerUserId)
 				if killer then
 					MatchStatsService.RecordZombieKill(killer)
 				end
 			end
-			BaseZombieService.RemoveZombie(model)
-		end)
-	end
+		end,
+	})
 
-	BaseZombieService._zombies[model] = state
+	state.id = id
+	state.mode = "WalkingToDome" -- corrected by the first think
+	state.target = nil
+	state.domeTargetPosition = nil
+	state.thinkInterval = THINK_INTERVAL_MIN + math.random() * (THINK_INTERVAL_MAX - THINK_INTERVAL_MIN)
+
+	-- SimplePath errors (LimitReached fires often due to TIME_VARIANCE, hence verbose)
+	state.trove:Connect(state.path.Error, function(errorType)
+		logVerbose(state, "PATH error: " .. tostring(errorType))
+	end)
 
 	log(state, ("SPAWNED at %s (think every %.2fs)"):format(
-		tostring(root.Position), state.thinkInterval))
+		tostring(state.root.Position), state.thinkInterval))
 
 	if AnimationService then
 		-- Warm up both loops once (forces the tracks to load) then immediately
 		-- silence them; the zombie's actual starting mode (WalkingToDome, a
 		-- moving state) decides what's actually shown.
-		AnimationService.Play(model, "ZombieIdle", true, Enum.AnimationPriority.Idle)
-		AnimationService.Play(model, "ZombieWalk", true, Enum.AnimationPriority.Movement)
-		AnimationService.Stop(model, "ZombieIdle")
-		AnimationService.Stop(model, "ZombieWalk")
-		AnimationService.Resume(model, "ZombieWalk")
+		AnimationService.Play(state.model, "ZombieIdle", true, Enum.AnimationPriority.Idle)
+		AnimationService.Play(state.model, "ZombieWalk", true, Enum.AnimationPriority.Movement)
+		AnimationService.Stop(state.model, "ZombieIdle")
+		AnimationService.Stop(state.model, "ZombieWalk")
+		AnimationService.Resume(state.model, "ZombieWalk")
 	end
 
 	pcall(think, state) -- set a correct initial state before the loop starts
-	task.spawn(runLoop, state)
+	task.spawn(PathfindingAgent.RunLoop, state, think, locomote, state.thinkInterval, LOCOMOTION_STEP)
 
-	return model
+	return state.model
 end
 
 function BaseZombieService.RemoveZombie(model: Model)
@@ -606,13 +441,8 @@ function BaseZombieService.RemoveZombie(model: Model)
 	if not state then
 		return
 	end
-	state._alive = false
-	BaseZombieService._zombies[model] = nil
 	log(state, "REMOVED")
-	state.trove:Destroy() -- destroys SimplePath, measurePath; disconnects events
-	if model.Parent then
-		model:Destroy()
-	end
+	PathfindingAgent.DespawnNPC(state, BaseZombieService._zombies)
 end
 
 function BaseZombieService.RemoveAllZombies()

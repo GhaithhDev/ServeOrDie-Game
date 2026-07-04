@@ -3,6 +3,7 @@ return {
 		Idle = "Idle",
 		Occupied = "Occupied",
 		WaitingOrderDelivery = "WaitingOrderDelivery",
+		AwaitingAppointment = "AwaitingAppointment",
 	},
 
 	ORDER_DURATION_MIN = 30,

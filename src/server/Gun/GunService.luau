@@ -1,6 +1,7 @@
 --//Services
 local RunService        = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Players           = game:GetService("Players")
 
 --//Configs
 local GunConfig = require(ReplicatedStorage.Shared.Configs.Gun.GunConfig)
@@ -85,8 +86,77 @@ local function spawnBullet(player, shooterChar, origin, direction, gunData)
 end
 
 local GunService = {}
+local ActionLockService = nil
+
+-- Mirrors GunController's own client-side ChildAdded/ChildRemoved equip
+-- detection, server-side, so the mutual-exclusion lock is authoritative
+-- regardless of what a (possibly modified) client does with its own copy.
+local function setupCharacter(player: Player, character: Model)
+	local currentGunTool = nil
+
+	local function equip(tool: Tool)
+		if not tool:GetAttribute("GunType") then
+			return
+		end
+		if not ActionLockService.TryAcquire(player, "Gun") then
+			local humanoid = character:FindFirstChildOfClass("Humanoid")
+			if humanoid then
+				humanoid:UnequipTools()
+			end
+			return
+		end
+		currentGunTool = tool
+	end
+
+	local function unequip(tool: Tool)
+		if tool == currentGunTool then
+			currentGunTool = nil
+			ActionLockService.Release(player, "Gun")
+		end
+	end
+
+	character.ChildAdded:Connect(function(child)
+		if child:IsA("Tool") then
+			equip(child)
+		end
+	end)
+	character.ChildRemoved:Connect(function(child)
+		if child:IsA("Tool") then
+			unequip(child)
+		end
+	end)
+	for _, child in character:GetChildren() do
+		if child:IsA("Tool") then
+			equip(child)
+		end
+	end
+
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	if humanoid then
+		-- Don't depend on ChildRemoved eventually firing off a dead/despawning
+		-- character -- release immediately so a mid-fight death can't strand
+		-- the lock on "Gun" for the rest of the player's session.
+		humanoid.Died:Connect(function()
+			ActionLockService.Release(player, "Gun")
+		end)
+	end
+end
+
+local function setupPlayer(player: Player)
+	player.CharacterAdded:Connect(function(character)
+		setupCharacter(player, character)
+	end)
+	if player.Character then
+		setupCharacter(player, player.Character)
+	end
+end
 
 function GunService.Init()
+	for _, player in Players:GetPlayers() do
+		setupPlayer(player)
+	end
+	Players.PlayerAdded:Connect(setupPlayer)
+
 	Net:Connect(RemoteConfig.Gun.FireGun.Name, function(player, gunType, origin, directions)
 		local gunData = GunConfig.Guns[gunType]
 		if not gunData then return end
@@ -103,6 +173,10 @@ function GunService.Init()
 			end
 		end
 	end)
+end
+
+function GunService.Start(Services)
+	ActionLockService = Services.ActionLockService
 end
 
 return GunService

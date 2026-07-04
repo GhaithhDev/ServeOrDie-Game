@@ -14,7 +14,6 @@ local activeOrders = {} -- [Model] = order, one active order per table
 local orderCounter = 0
 
 local TablesService = nil
-local Manager = nil
 local MatchStatsService = nil
 
 local function generateItems()
@@ -61,7 +60,7 @@ task.spawn(function()
 	end
 end)
 
-local function countTrayItems(tray)
+function OrdersService.CountTrayItems(tray): { [string]: number }
 	local counts = {}
 	for _, child in ipairs(tray:GetChildren()) do
 		if child:GetAttribute(SHARED_NAMES.Attributes.FOOD_ITEM_ATTRIBUTE) then
@@ -71,7 +70,7 @@ local function countTrayItems(tray)
 	return counts
 end
 
-local function itemsMatch(trayItems, orderItems)
+function OrdersService.ItemsMatch(trayItems, orderItems): boolean
 	for food, count in pairs(orderItems) do
 		if (trayItems[food] or 0) ~= count then
 			return false
@@ -85,6 +84,29 @@ local function itemsMatch(trayItems, orderItems)
 	return true
 end
 
+-- Used by WaiterService's kitchen scan: which (if any) active order this
+-- tray's current contents fully satisfy. Returns the table Model + order.
+function OrdersService.FindMatchingOrder(trayItems)
+	for table, order in activeOrders do
+		if OrdersService.ItemsMatch(trayItems, order.items) then
+			return table, order
+		end
+	end
+	return nil, nil
+end
+
+function OrdersService.ClearTrayFoodItems(tray)
+	for _, child in ipairs(tray:GetChildren()) do
+		if child:GetAttribute(SHARED_NAMES.Attributes.FOOD_ITEM_ATTRIBUTE) then
+			child:Destroy()
+		end
+	end
+end
+
+-- Coin/tip granting now happens in AppointmentService once the delivering
+-- player answers the appointing UI (bigger "no appoint" tip vs. recruiting
+-- the customer as a waiter) -- this just records the delivery fact and
+-- empties the tray, then hands off to TablesService to trigger that choice.
 function OrdersService.DeliverOrder(player, tray, table)
     local order = table and activeOrders[table]
     if not order then
@@ -92,24 +114,18 @@ function OrdersService.DeliverOrder(player, tray, table)
         return
     end
 
-    local trayItems = countTrayItems(tray)
-    if not itemsMatch(trayItems, order.items) then
+    local trayItems = OrdersService.CountTrayItems(tray)
+    if not OrdersService.ItemsMatch(trayItems, order.items) then
         Net:RemoteEvent(RemoteConfig.Food.Delivery.OrderRejected.Name):FireClient(player)
         return
     end
 
     activeOrders[table] = nil
     Net:RemoteEvent(RemoteConfig.Food.Delivery.OrderCompleted.Name):FireAllClients(order.id, table, player.UserId)
-    Manager.Add(player, "Coins", OrdersConfigs.COINS_PER_ORDER)
     if MatchStatsService then
-        MatchStatsService.RecordCoinsEarned(player, OrdersConfigs.COINS_PER_ORDER)
         MatchStatsService.RecordOrderDelivered(player)
     end
-    for _, child in ipairs(tray:GetChildren()) do
-        if child:GetAttribute(SHARED_NAMES.Attributes.FOOD_ITEM_ATTRIBUTE) then
-            child:Destroy()
-        end
-    end
+    OrdersService.ClearTrayFoodItems(tray)
 
     if TablesService then
         TablesService.OnOrderDelivered(table, player)
@@ -118,7 +134,6 @@ end
 
 function OrdersService.Start(Services)
 	TablesService = Services.TablesService
-	Manager = Services.Manager
 	MatchStatsService = Services.MatchStatsService
 end
 
