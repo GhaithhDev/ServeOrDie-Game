@@ -68,6 +68,39 @@ local function GetOccupyingTray(surfacePart: BasePart): Model?
 end
 DragFoodService.GetOccupyingTray = GetOccupyingTray
 
+-- Clears both directions of the tray<->surface occupancy link for whatever
+-- surface the tray currently sits on, looked up from the tray itself -- so
+-- callers never need to separately track/pass which surface a tray came
+-- from. Shared by player pickup (ValidateStartDragRequest), delivery
+-- (ValidatePlaceTrayRequest's kitchen-return), and WaiterService's
+-- resetTrayToKitchen.
+local function ClearSurfaceOccupancy(tray: Model)
+	local surfaceValue = tray:FindFirstChild(SHARED_NAMES.ObjectValues.TRAY_SURFACE_VALUE_NAME)
+	local surface = surfaceValue and (surfaceValue :: ObjectValue).Value
+	if surface then
+		local occupiedValue = (surface :: Instance):FindFirstChild(SHARED_NAMES.ObjectValues.TRAY_OCCUPIED_VALUE_NAME)
+		if occupiedValue then
+			(occupiedValue :: ObjectValue).Value = nil
+		end
+	end
+	if surfaceValue then
+		(surfaceValue :: ObjectValue).Value = nil
+	end
+end
+DragFoodService.ClearSurfaceOccupancy = ClearSurfaceOccupancy
+
+-- The only FOOD_SURFACE part clearly meant as a staging/home spot by name --
+-- there's no tray template anywhere in the game, so "sending a tray back to
+-- the kitchen" is always repositioning the one existing tray here, never a
+-- real spawn. Shared by WaiterService (returning an emptied tray) and
+-- ValidatePlaceTrayRequest (after a successful delivery).
+local function GetReadyOrderHolder(): BasePart?
+	local kitchen = workspace:FindFirstChild("Kitchen")
+	local holder = kitchen and kitchen:FindFirstChild("ReadyOrderHolder")
+	return holder :: BasePart?
+end
+DragFoodService.GetReadyOrderHolder = GetReadyOrderHolder
+
 -- Trays (and whatever gets placed on one) can end up carried by a waiter
 -- walking through the dome shield, same as a player -- put them in the same
 -- collision group so they never collide with it, matching CollisionsGroups'
@@ -84,11 +117,29 @@ local function SetDomePassthroughCollision(item: Instance)
 end
 DragFoodService.SetDomePassthroughCollision = SetDomePassthroughCollision
 
+local function weldToPrimary(primaryPart: BasePart, part: BasePart)
+	local weld = part:FindFirstChildWhichIsA("WeldConstraint") or Instance.new("WeldConstraint")
+	weld.Part0 = primaryPart
+	weld.Part1 = part
+	weld.Parent = part
+end
+
 -- Attaches a tray to character's carrying arm: non-collidable/unanchored/massless,
--- non-PrimaryPart descendants welded to PrimaryPart, a RigidConstraint from the
--- character's "Right Arm"/"RightGripAttachment" to the tray's PrimaryPart, plus
--- the carry animation. Shared by player pickup (ValidateStartDragRequest) and
--- WaiterService (same R6 rig, same carry mechanic, no separate implementation).
+-- a RigidConstraint from the character's "Right Arm"/"RightGripAttachment" to the
+-- tray's PrimaryPart, plus the carry animation. Shared by player pickup
+-- (ValidateStartDragRequest) and WaiterService (same R6 rig, same carry mechanic,
+-- no separate implementation).
+--
+-- Welds form a strict two-level tree -- tray.PrimaryPart <- each food item's own
+-- PrimaryPart <- that item's other parts -- never straight from every part to
+-- the tray. A multi-part food item (e.g. a Union-built model like Burger) has
+-- no internal joints of its own (confirmed via GetJoints() -- its pieces were
+-- only ever staying put because they were Anchored); welding every one of
+-- those pieces directly to the tray in parallel, with no relation to each
+-- other, momentarily leaves some of them with no connection at all mid-weld
+-- and lets the physics solver fling or drop them. Routing each item's pieces
+-- through its own PrimaryPart first keeps exactly one path to the tray with
+-- no redundant/conflicting loops, while still covering every single part.
 function DragFoodService.AttachTrayToArm(tray: Model, character: Model)
 	local primaryPart = tray.PrimaryPart :: BasePart
 	local rightArm = character:FindFirstChild("Right Arm") :: BasePart?
@@ -109,14 +160,27 @@ function DragFoodService.AttachTrayToArm(tray: Model, character: Model)
 			d.CanQuery = false
 			d.Anchored = false
 			d.Massless = true
-			if d ~= primaryPart then
-				local weld = d:FindFirstChildWhichIsA("WeldConstraint") or Instance.new("WeldConstraint")
-				weld.Part0 = primaryPart
-				weld.Part1 = d
-				weld.Parent = d
+		end
+	end
+
+	for _, child in tray:GetChildren() do
+		if child:IsA('BasePart') then
+			if child ~= primaryPart then
+				weldToPrimary(primaryPart, child)
+			end
+		elseif child:IsA('Model') then
+			local itemPrimary = child.PrimaryPart or child:FindFirstChildWhichIsA('BasePart', true)
+			if itemPrimary then
+				weldToPrimary(primaryPart, itemPrimary)
+				for _, itemPart in child:GetDescendants() do
+					if itemPart:IsA('BasePart') and itemPart ~= itemPrimary then
+						weldToPrimary(itemPrimary, itemPart)
+					end
+				end
 			end
 		end
 	end
+
 	local rigidConstraint = primaryPart:FindFirstChildWhichIsA("RigidConstraint") or Instance.new("RigidConstraint")
 	rigidConstraint.Attachment0 = gripAttachment :: Attachment
 	rigidConstraint.Attachment1 = primaryPart:FindFirstChildWhichIsA("Attachment")
@@ -164,8 +228,7 @@ end
 -- what caused the original depenetration-launch bug.
 function DragFoodService.SnapTrayOntoSurface(tray: Model, surfacePart: BasePart)
 	local _, surfaceYaw, _ = surfacePart.CFrame:ToOrientation()
-	local traySize = tray:GetExtentsSize()
-	local snapHeight = surfacePart.Size.Y / 2 + traySize.Y / 2 + DragConfigs.TRAY_SURFACE_CLEARANCE
+	local snapHeight = surfacePart.Size.Y / 2
 	local finalCFrame = CFrame.new(surfacePart.Position + Vector3.new(0, snapHeight, 0)) * CFrame.Angles(0, surfaceYaw, 0)
 
 	tray:PivotTo(finalCFrame)
@@ -214,16 +277,7 @@ local function ValidateStartDragRequest(player: Player, item)
 	end
 
 	if item:GetAttribute(SHARED_NAMES.Attributes.TRAY_ATTRIBUTE) then
-		local surfaceValue = item:FindFirstChild(SHARED_NAMES.ObjectValues.TRAY_SURFACE_VALUE_NAME) :: ObjectValue?
-		local previousSurface = surfaceValue and surfaceValue.Value
-		if previousSurface then
-			local occupiedValue = previousSurface:FindFirstChild(SHARED_NAMES.ObjectValues.TRAY_OCCUPIED_VALUE_NAME) :: ObjectValue?
-			if occupiedValue then
-				occupiedValue.Value = nil
-			end
-			(surfaceValue :: ObjectValue).Value = nil
-		end
-
+		ClearSurfaceOccupancy(item)
 		DragFoodService.AttachTrayToArm(item, char)
 	end
 
@@ -291,7 +345,18 @@ local function ValidatePlaceTrayRequest(player: Player, tray: Model, surfacePart
 
 	local table = TablesService.GetTableByDeliverySurface(surfacePart)
 	if table then
-		OrdersService.DeliverOrder(player, tray, table)
+		local delivered = OrdersService.DeliverOrder(player, tray, table)
+		if delivered then
+			-- Successful delivery: the tray doesn't stay on the table -- send
+			-- it straight back to its kitchen staging spot (same handoff
+			-- WaiterService's resetTrayToKitchen uses) instead of sitting
+			-- there until someone manually drags it away.
+			ClearSurfaceOccupancy(tray)
+			local kitchenHolder = GetReadyOrderHolder()
+			if kitchenHolder then
+				DragFoodService.SnapTrayOntoSurface(tray, kitchenHolder)
+			end
+		end
 	end
 
 	return true

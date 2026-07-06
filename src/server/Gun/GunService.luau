@@ -6,14 +6,29 @@ local Players           = game:GetService("Players")
 --//Configs
 local GunConfig = require(ReplicatedStorage.Shared.Configs.Gun.GunConfig)
 local RemoteConfig = require(ReplicatedStorage.Shared.Configs.RemoteConfig)
+local SoundConfig = require(ReplicatedStorage.Shared.Configs.Sound.SoundConfig)
 
 --//Packages
 local Net = require(ReplicatedStorage.Shared.Packages.Net)
+
+--//Utils
+local SoundUtils = require(ReplicatedStorage.Shared.Utils.SoundUtils)
+local HitFlashUtils = require(ReplicatedStorage.Shared.Utils.HitFlashUtils)
 
 local bulletFolder    = workspace:WaitForChild("Spawns"):WaitForChild("Bullets")
 local bulletTemplates = ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Assets"):WaitForChild("Gun"):WaitForChild("Bullets")
 
 local activeBullets = {}
+
+-- Guns only damage zombies -- every zombie BaseZombieService spawns lives
+-- under workspace.Spawns.Zombies (also how PathfindingAgent/BuildLosParams
+-- etc. already identify "is this a zombie" elsewhere), so membership in it
+-- is a reliable check without needing a dedicated attribute.
+local function isZombie(model: Instance?): boolean
+	local spawns = workspace:FindFirstChild("Spawns")
+	local zombiesFolder = spawns and spawns:FindFirstChild("Zombies")
+	return model ~= nil and zombiesFolder ~= nil and model:IsDescendantOf(zombiesFolder)
+end
 
 RunService.Heartbeat:Connect(function(dt)
 	for i = #activeBullets, 1, -1 do
@@ -35,15 +50,19 @@ RunService.Heartbeat:Connect(function(dt)
 				parent:FindFirstChildOfClass("Humanoid")
 				or (parent.Parent and parent.Parent:FindFirstChildOfClass("Humanoid"))
 			)
-			if humanoid and humanoid.Health > 0 then
+			if humanoid and humanoid.Health > 0 and isZombie(humanoid.Parent) then
 				if b.shooterUserId then
 					humanoid:SetAttribute("LastAttackerUserId", b.shooterUserId)
 				end
 				humanoid:TakeDamage(b.damage)
+				SoundUtils.PlayProximitySound(result.Position, SoundConfig.Zombie.Damage)
+				HitFlashUtils.Flash(humanoid.Parent)
+				b.model:Destroy()
+				table.remove(activeBullets, i)
+				continue
 			end
-			b.model:Destroy()
-			table.remove(activeBullets, i)
-			continue
+			-- Not a zombie (wall, player, prop, ...) -- pass through instead of
+			-- stopping; only a zombie hit or running out of maxRange ends the bullet.
 		end
 
 		b.traveled += delta.Magnitude
@@ -166,6 +185,8 @@ function GunService.Init()
 		local rootPart = char and char:FindFirstChild("HumanoidRootPart")
 		if not rootPart then return end
 		if (rootPart.Position - origin).Magnitude > 15 then return end
+
+		SoundUtils.PlayProximitySound(origin, SoundConfig.GunShots[gunType])
 
 		for _, dir in ipairs(directions) do
 			if typeof(dir) == "Vector3" then

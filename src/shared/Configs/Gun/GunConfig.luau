@@ -16,7 +16,7 @@ return {
 			speed          = 80,
 			maxRange       = 80,
 			pellets        = 5,
-			spread         = 20,
+			spread         = 10,
 			fireRate       = 0.8,
 			bulletTemplate = "Pistol",
 		},

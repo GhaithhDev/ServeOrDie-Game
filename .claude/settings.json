@@ -2,7 +2,9 @@
   "permissions": {
     "allow": [
       "Bash(rojo sourcemap *)",
-      "Bash(rojo build *)"
+      "Bash(rojo build *)",
+      "Bash(rm -f ./__build_check__.rbxlx)",
+      "Bash(selene src/client/Food/DragFoodController.luau)"
     ]
   }
 }

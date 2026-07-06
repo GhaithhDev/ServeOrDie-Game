@@ -90,32 +90,6 @@ local function buildLosParams(waiterModel: Model): RaycastParams
 	return PathfindingAgent.BuildLosParams(waiterModel, PathfindingAgent.BuildDefaultExcludeList())
 end
 
--- Clears both directions of the tray<->surface occupancy link for whatever
--- surface the tray currently sits on, looked up from the tray itself -- so
--- callers never need to separately track/pass which surface a tray came
--- from (and a cleanup path can't clear the wrong one, or forget to clear it
--- at all because it didn't have that surface reference at hand).
-local function clearSurfaceOccupancy(tray: Model)
-	local surfaceValue = tray:FindFirstChild(SHARED_NAMES.ObjectValues.TRAY_SURFACE_VALUE_NAME)
-	local surface = surfaceValue and (surfaceValue :: ObjectValue).Value
-	if surface then
-		local occupiedValue = (surface :: Instance):FindFirstChild(SHARED_NAMES.ObjectValues.TRAY_OCCUPIED_VALUE_NAME)
-		if occupiedValue then
-			(occupiedValue :: ObjectValue).Value = nil
-		end
-	end
-	if surfaceValue then
-		(surfaceValue :: ObjectValue).Value = nil
-	end
-end
-
--- The only FOOD_SURFACE part clearly meant as a staging/home spot by name.
-local function getReadyOrderHolder(): BasePart?
-	local kitchen = workspace:FindFirstChild("Kitchen")
-	local holder = kitchen and kitchen:FindFirstChild("ReadyOrderHolder")
-	return holder :: BasePart?
-end
-
 local function releaseClaim(tray: Model?)
 	if tray then
 		tray:SetAttribute(SHARED_NAMES.Attributes.WAITER_CLAIM_ATTRIBUTE, nil)
@@ -133,9 +107,9 @@ end
 -- ever placing a tray back on the original surface.
 local function resetTrayToKitchen(tray: Model, waiterModel: Model)
 	DragFoodService.DetachTrayFromArm(tray, waiterModel)
-	clearSurfaceOccupancy(tray)
+	DragFoodService.ClearSurfaceOccupancy(tray)
 	OrdersService.ClearTrayFoodItems(tray)
-	local holder = getReadyOrderHolder()
+	local holder = DragFoodService.GetReadyOrderHolder()
 	if holder then
 		DragFoodService.SnapTrayOntoSurface(tray, holder)
 	end
@@ -245,7 +219,7 @@ local function locomote(state)
 				return
 			end
 
-			clearSurfaceOccupancy(tray)
+			DragFoodService.ClearSurfaceOccupancy(tray)
 			DragFoodService.AttachTrayToArm(tray, state.model)
 			state.deliverPos = getDeliveryPosition(state, state.targetTable)
 			setMode(state, "CarryingToTable", "picked up tray")
@@ -292,10 +266,14 @@ local function locomote(state)
 				local owner = AppointmentService.ResolveWaiterOwner(state.model)
 				if owner then
 					DragFoodService.DetachTrayFromArm(tray, state.model)
-					OrdersService.DeliverOrder(owner, tray, table_)
-					local holder = getReadyOrderHolder()
-					if holder then
-						DragFoodService.SnapTrayOntoSurface(tray, holder)
+					local delivered = OrdersService.DeliverOrder(owner, tray, table_)
+					if delivered then
+						local holder = DragFoodService.GetReadyOrderHolder()
+						if holder then
+							DragFoodService.SnapTrayOntoSurface(tray, holder)
+						end
+					else
+						resetTrayToKitchen(tray, state.model)
 					end
 				else
 					resetTrayToKitchen(tray, state.model)
@@ -320,7 +298,7 @@ end
 ------------------------------------------------------------------------
 
 -- customerModel is already parented into workspace.Spawns.Allies by
--- TablesService.ResolveAppointment_Waiter -- no cloning, no separate carry
+-- TablesService.ResolveAppointment_Ally -- no cloning, no separate carry
 -- mechanic (the customer template is R6, same rig DragFoodService's carry
 -- functions already target).
 function WaiterService.AppointAsWaiter(customerModel: Model, ownerPlayer: Player): Model

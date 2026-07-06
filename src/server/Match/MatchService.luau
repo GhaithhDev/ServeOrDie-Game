@@ -1,10 +1,11 @@
 --[[
 	MatchService
 
-	Orchestrates match start/end. Starts zombie spawning on boot; on dome
-	destruction, ends the match once and stays ended: stops spawning, clears
-	zombies, stops/reset tables, freezes players, strips tools, and fires the
-	final MatchResult to every client.
+	Orchestrates match start/end. Starts day-based table progression on boot
+	(DayService); on dome destruction, ends the match once and stays ended:
+	stops day progression, clears zombies/waiters/engineers, stops/reset
+	tables, freezes players, strips tools, and fires the final MatchResult to
+	every client.
 ]]
 
 --//Services
@@ -19,9 +20,10 @@ local Net = require(ReplicatedStorage.Shared.Packages.Net)
 
 local MatchService = {}
 
-local Waves = nil
+local DayService = nil
 local BaseZombieService = nil
 local WaiterService = nil
+local EngineerService = nil
 local TablesService = nil
 local MatchStatsService = nil
 local AppointmentService = nil
@@ -83,9 +85,10 @@ function MatchService.EndMatch(reason: string)
 
 	print("[MatchService] Match ended:", reason)
 
-	Waves.StopSpawning()
+	DayService.StopProgression()
 	BaseZombieService.RemoveAllZombies()
 	WaiterService.RemoveAllWaiters()
+	EngineerService.RemoveAllEngineers()
 	-- Resolve any in-flight appointment (and credit its coins) before the
 	-- stats snapshot below and before ResetAllTables tears down its table
 	-- out from under it.
@@ -103,15 +106,16 @@ function MatchService.EndMatch(reason: string)
 end
 
 function MatchService.Start(Services)
-	Waves = Services.Waves
+	DayService = Services.DayService
 	BaseZombieService = Services.BaseZombieService
 	WaiterService = Services.WaiterService
+	EngineerService = Services.EngineerService
 	TablesService = Services.TablesService
 	MatchStatsService = Services.MatchStatsService
 	AppointmentService = Services.AppointmentService
 
 	active = true
-	Waves.StartSpawning()
+	DayService.StartProgression()
 end
 
 return MatchService

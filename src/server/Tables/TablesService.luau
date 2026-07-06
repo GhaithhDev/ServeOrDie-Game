@@ -22,14 +22,20 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 --//Configs
 local TablesConfig = require(ReplicatedStorage.Shared.Configs.Tables.TablesConfig)
+local TableRingConfig = require(ReplicatedStorage.Shared.Configs.Tables.TableRingConfig)
 local SHARED_NAMES = require(ReplicatedStorage.Shared.Configs.Food.SHARED_NAMES)
 
 --//Packages
 local Trove = require(ReplicatedStorage.Shared.Packages.Trove)
 
+--//Assets
+local ServerTableTemplate = ReplicatedStorage.Shared.Assets.Table.ServerTableTemplate
+
 local TablesService = {}
 TablesService._tables = {} -- [Model] = state
 TablesService._surfaceToTable = {} -- [BasePart] = Model
+
+local nextTableIndex = 0 -- how many tables exist so far (pre-placed + spawned), for naming + ring-slot assignment
 
 local OrdersService = nil
 local BaseZombieService = nil
@@ -115,6 +121,28 @@ end
 -- already excludes it from LOS/candidate scans, no new folder needed.
 local function getAlliesRuntimeFolder(): Folder
 	return getOrCreateFolder(getSpawnsFolder(), "Allies")
+end
+
+-- Flattens TableRingConfig.Levels into a single ordered list of slots (level
+-- 1's slots first, then level 2's, ...), computed fresh each call so it
+-- always reflects the dome's current position. Returns nil once slotIndex
+-- (0-based) runs past every configured level.
+local function getRingSlotCFrame(slotIndex: number): CFrame?
+	local dome = workspace:FindFirstChild("DomeShield")
+	local domeCenter = dome and dome.Position or Vector3.zero
+
+	local remaining = slotIndex
+	for _, level in TableRingConfig.Levels do
+		if remaining < level.slots then
+			local angle = (remaining / level.slots) * (2 * math.pi)
+			local pos = domeCenter + Vector3.new(math.cos(angle) * level.radius, 0, math.sin(angle) * level.radius)
+			local lookTarget = Vector3.new(domeCenter.X, pos.Y, domeCenter.Z)
+			return CFrame.new(pos, lookTarget)
+		end
+		remaining -= level.slots
+	end
+
+	return nil
 end
 
 -- A Model qualifies as a table iff it has Functional.Seat (a Seat) and
@@ -245,6 +273,7 @@ function TablesService.Init()
 		local seat, deliverArea = qualifiesAsTable(child)
 		if seat and deliverArea then
 			registerTable(child, seat, deliverArea)
+			nextTableIndex += 1
 		else
 			warn("TablesService: skipping non-qualifying table entry", child:GetFullName())
 		end
@@ -323,15 +352,16 @@ function TablesService.ResolveAppointment_NoAppoint(table: Model)
 end
 
 -- Hands off the *live* customer instead of destroying it: releases it from
--- its seat and reparents it into workspace.Spawns.Allies for WaiterService
--- to take over. state.trove:Clean() correctly disconnects the
--- Humanoid.Died -> releaseCustomer hook from HostCustomer -- that death is
--- no longer this table's concern once it's a waiter.
+-- its seat and reparents it into workspace.Spawns.Allies for whichever
+-- appointed role (WaiterService, EngineerService, ...) takes over from here.
+-- state.trove:Clean() correctly disconnects the Humanoid.Died -> releaseCustomer
+-- hook from HostCustomer -- that death is no longer this table's concern once
+-- it's an ally.
 --
 -- Guarded on AwaitingAppointment for the same reason as ResolveAppointment_NoAppoint:
 -- without it, a stale/late-resolving appointment could hand off whatever new
 -- customer has since been re-hosted at this table, mid-order.
-function TablesService.ResolveAppointment_Waiter(table: Model): Model?
+function TablesService.ResolveAppointment_Ally(table: Model): Model?
 	local state = TablesService._tables[table]
 	if not state or state.mode ~= TablesConfig.States.AwaitingAppointment or not state.customer then
 		return nil
@@ -345,7 +375,7 @@ function TablesService.ResolveAppointment_Waiter(table: Model): Model?
 	destroySeatWeld(state.seat, customer)
 
 	-- Customers default to whatever collision group keeps them contained at
-	-- their table; the waiter now needs to walk freely (including through
+	-- their table; the ally now needs to walk freely (including through
 	-- the dome shield) exactly like a player does.
 	DragFoodService.SetDomePassthroughCollision(customer)
 
@@ -354,9 +384,38 @@ function TablesService.ResolveAppointment_Waiter(table: Model): Model?
 	state.customer = nil
 	state.orderId = nil
 	state.trove:Clean()
-	setMode(state, TablesConfig.States.Idle, "handed off as waiter")
+	setMode(state, TablesConfig.States.Idle, "handed off as ally")
 
 	return customer
+end
+
+-- Spawns tables (cloned from ServerTableTemplate, placed on the next unused
+-- TableRingConfig ring slot) until the total registered count reaches count.
+-- Never removes tables if count is lower than what already exists -- days
+-- only ever grow the table count.
+function TablesService.EnsureTableCount(count: number)
+	local tablesFolder = getOrCreateFolder(workspace, "Tables")
+
+	while nextTableIndex < count do
+		local slotCFrame = getRingSlotCFrame(nextTableIndex)
+		if not slotCFrame then
+			warn("TablesService: ran out of configured ring levels for table", nextTableIndex + 1)
+			break
+		end
+
+		local tableModel = ServerTableTemplate:Clone()
+		nextTableIndex += 1
+		tableModel.Name = "Table" .. nextTableIndex
+		tableModel.Parent = tablesFolder
+		tableModel:PivotTo(slotCFrame)
+
+		local seat, deliverArea = qualifiesAsTable(tableModel)
+		if seat and deliverArea then
+			registerTable(tableModel, seat, deliverArea)
+		else
+			warn("TablesService: spawned table doesn't qualify", tableModel:GetFullName())
+		end
+	end
 end
 
 function TablesService.GetTableByDeliverySurface(part: BasePart): Model?

@@ -13,6 +13,7 @@ local Players = game:GetService("Players")
 --//Configs
 local DomeConfig = require(ReplicatedStorage.Shared.Configs.Dome.DomeConfig)
 local RemoteConfig = require(ReplicatedStorage.Shared.Configs.RemoteConfig)
+local SoundConfig = require(ReplicatedStorage.Shared.Configs.Sound.SoundConfig)
 
 --//Packages
 local Net = require(ReplicatedStorage.Shared.Packages.Net)
@@ -52,6 +53,106 @@ local function isEligible(player: Player): boolean
 	local distToCenter = (root.Position - dome.Position).Magnitude
 	local domeRadius = dome.Size.X / 2
 	return (distToCenter - domeRadius) <= DomeConfig.REPAIR_RANGE
+end
+
+local APPROACH_ANGLE_STEPS = 12 -- points tried per ring (30° apart)
+
+-- Other NPCs (zombies, allies/waiters, and whatever else ends up in these two
+-- established NPC folders) to avoid overlapping with when picking an approach
+-- spot. Not npcModel itself, in case it's already parented in one of these.
+local function getOtherNpcOccupants(npcModel: Model): { { pos: Vector3, size: Vector3 } }
+	local occupants = {}
+
+	local function scan(folder: Instance?)
+		if not folder then
+			return
+		end
+		for _, model in folder:GetChildren() do
+			if model ~= npcModel and model:IsA("Model") then
+				local humanoid = model:FindFirstChildOfClass("Humanoid")
+				if humanoid and humanoid.Health > 0 then
+					table.insert(occupants, { pos = model:GetPivot().Position, size = model:GetExtentsSize() })
+				end
+			end
+		end
+	end
+
+	local spawns = workspace:FindFirstChild("Spawns")
+	scan(spawns and spawns:FindFirstChild("Zombies"))
+	scan(spawns and spawns:FindFirstChild("Allies"))
+
+	return occupants
+end
+
+--[[
+	Finds an unoccupied spot around the dome for npcModel (a zombie, an
+	engineer, any rig) to approach, sized by its own GetExtentsSize() so
+	different NPC types naturally get different amounts of personal space.
+
+	Searches concentric rings (DomeConfig.APPROACH_DOME_LEVELS, nearest
+	first) around the dome's surface; within each ring, checks every
+	candidate point around the full circle and returns the free one closest
+	to npcModel's current position -- not just the first free point
+	encountered. Only advances to the next (farther) ring if the current one
+	has zero free points at all. Meant to be called repeatedly by a caller
+	that's still walking toward its last result (e.g. EngineerService), so
+	it can react if that spot gets claimed by someone else, or a closer one
+	opens up, before arrival. Returns nil if every ring is fully occupied.
+]]
+function DomeService.GetFreeCFrameAroundDome(npcModel: Model): CFrame?
+	local dome = workspace:FindFirstChild("DomeShield") :: BasePart?
+	if not dome then
+		return nil
+	end
+	local domeCenter = dome.Position
+	local domeRadius = dome.Size.X / 2
+
+	local npcPos = npcModel:GetPivot().Position
+	local npcSize = npcModel:GetExtentsSize()
+
+	local occupants = getOtherNpcOccupants(npcModel)
+	local function isFree(candidatePos: Vector3): boolean
+		for _, occupant in occupants do
+			local minDist = (npcSize.X + occupant.size.X) / 2
+			local dx = candidatePos.X - occupant.pos.X
+			local dz = candidatePos.Z - occupant.pos.Z
+			if (dx * dx + dz * dz) < (minDist * minDist) then
+				return false
+			end
+		end
+		return true
+	end
+
+	local angleStep = (2 * math.pi) / APPROACH_ANGLE_STEPS
+	for _, levelOffset in DomeConfig.APPROACH_DOME_LEVELS do
+		local ringRadius = domeRadius + levelOffset
+
+		local closestPos: Vector3? = nil
+		local closestDistSq = math.huge
+
+		for step = 0, APPROACH_ANGLE_STEPS - 1 do
+			local angle = step * angleStep
+			local candidatePos = domeCenter + Vector3.new(math.cos(angle) * ringRadius, 0, math.sin(angle) * ringRadius)
+			candidatePos = Vector3.new(candidatePos.X, npcPos.Y, candidatePos.Z)
+
+			if isFree(candidatePos) then
+				local dx = candidatePos.X - npcPos.X
+				local dz = candidatePos.Z - npcPos.Z
+				local distSq = dx * dx + dz * dz
+				if distSq < closestDistSq then
+					closestDistSq = distSq
+					closestPos = candidatePos
+				end
+			end
+		end
+
+		if closestPos then
+			local lookTarget = Vector3.new(domeCenter.X, closestPos.Y, domeCenter.Z)
+			return CFrame.new(closestPos, lookTarget)
+		end
+	end
+
+	return nil
 end
 
 -- Hooks a player's current+future characters so a respawn or death cleanly drops
@@ -106,6 +207,13 @@ function DomeService.Heal(amount: number)
 
 	health = math.min(health + amount, DomeConfig.MAX_HEALTH)
 	Net:RemoteEvent(RemoteConfig.Dome.HealthChanged.Name):FireAllClients(health, DomeConfig.MAX_HEALTH)
+end
+
+-- Exposed so any server-driven repairer (e.g. EngineerService, which has no
+-- client of its own to relay an animation marker through) can play the same
+-- hammer-hit sound a repairing player triggers via RepairSoundMarker.
+function DomeService.PlayRepairSound()
+	SoundUtils.PlayProximitySound(workspace.DomeShield.Position, SoundConfig.RepairHammer)
 end
 
 function DomeService.StartRepair(player: Player)
@@ -180,7 +288,7 @@ function DomeService.Init()
 	Net:Connect(RemoteConfig.Dome.RepairSoundMarker.Name, function(player)
 		local session = repairing[player]
 		if session and session.active then
-			SoundUtils.PlayProximitySound(workspace.DomeShield.Position, DomeConfig.REPAIR_SOUND_ID)
+			DomeService.PlayRepairSound()
 		end
 	end)
 

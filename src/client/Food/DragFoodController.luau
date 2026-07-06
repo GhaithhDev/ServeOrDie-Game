@@ -96,20 +96,49 @@ local function DraggingOnTray()
 	highlight.FillColor = overlap and Color3.fromRGB(255,0,0) or Color3.fromRGB(0,255,0)
 end
 
--- Camera-forward raycast while holding a tray: identifies which food surface the
--- player is currently looking at (decoupled from mouse position, unlike regular
--- food-item dragging), highlighting it and coloring by occupancy.
+-- Camera-forward raycast is cast this far regardless of TRAY_SNAP_RANGE --
+-- the range limit is enforced afterward against the character's position
+-- (see isWithinTraySnapRange), not by truncating the ray itself, since the
+-- camera can sit at a different distance from a surface than the character
+-- does (e.g. a zoomed-out or offset camera).
+local CAMERA_RAY_DISTANCE = 1000
+
+local function isWithinTraySnapRange(hitPosition: Vector3): boolean
+	return (hitPosition - root.Position).Magnitude <= DragConfigs.TRAY_SNAP_RANGE
+end
+
+-- Identifies which food surface to place a carried tray onto, highlighting it
+-- and coloring by occupancy. Mouse first (same Mouse.TargetFilter/Target/Hit
+-- idiom DragItem() already uses for regular food-item placement), so the
+-- player can pick a specific surface instead of whatever's dead-center on
+-- screen; FOOD_SURFACE_ATTRIBUTE is never present on the carried tray itself,
+-- so accidentally pointing at our own tray naturally falls through to the
+-- camera-forward fallback below. Both checks require the hit surface to be
+-- within TRAY_SNAP_RANGE of the character, not the camera.
 local function UpdateTrayTargeting()
 	local camera = workspace.CurrentCamera
-	local params = RaycastParams.new()
-	params.FilterType = Enum.RaycastFilterType.Exclude
-	params.FilterDescendantsInstances = {character, draggedItem}
-	local result = workspace:Raycast(
-		camera.CFrame.Position,
-		camera.CFrame.LookVector * DragConfigs.TRAY_SNAP_RANGE,
-		params
-	)
-	local hitSurface = result and GetAttributeAncestor(result.Instance, SHARED_NAMES.Attributes.FOOD_SURFACE_ATTRIBUTE) or nil
+
+	Mouse.TargetFilter = character
+	local hitSurface = GetAttributeAncestor(Mouse.Target, SHARED_NAMES.Attributes.FOOD_SURFACE_ATTRIBUTE)
+	if hitSurface and not isWithinTraySnapRange(Mouse.Hit.Position) then
+		hitSurface = nil
+	end
+
+	if not hitSurface then
+		local params = RaycastParams.new()
+		params.FilterType = Enum.RaycastFilterType.Exclude
+		params.FilterDescendantsInstances = {character, draggedItem}
+		local result = workspace:Raycast(
+			camera.CFrame.Position,
+			camera.CFrame.LookVector * CAMERA_RAY_DISTANCE,
+			params
+		)
+		if result and isWithinTraySnapRange(result.Position) then
+			hitSurface = GetAttributeAncestor(result.Instance, SHARED_NAMES.Attributes.FOOD_SURFACE_ATTRIBUTE)
+		else
+			hitSurface = nil
+		end
+	end
 
 	if targetSurface ~= hitSurface then
 		clearTargetSurfaceHighlight()

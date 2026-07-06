@@ -70,7 +70,7 @@ local ATTACK_DAMAGE       = 10
 local ZOMBIE_DOME_OFFSET       = 1  -- stand this far outside the dome surface
 local ZOMBIE_ATTACK_THRESHOLD  = 25 -- AttackingDome -> Chasing when a target's path length < this
 local STOP_CHASE_DISTANCE      = 40  -- if a target is this far away, stop chasing
-local ARRIVE_EPSILON           = 2  -- treated as "arrived at dome point"
+local ARRIVE_EPSILON           = 2 -- treated as "arrived at dome point"
 
 -- Logging
 local DEBUG         = false  -- master switch: state transitions, target switches, attacks, spawn/death
@@ -185,7 +185,7 @@ end
 --                 distance for this cycle if no token is available - it's a lower bound and
 --                 self-corrects next cycle)
 local function pathAwareDistance(state, fromPos: Vector3, targetPos: Vector3, losParams: RaycastParams): number
-	if PathfindingAgent.HasLineOfSight(state.root.CFrame, targetPos, losParams) then
+	if PathfindingAgent.HasLineOfSight(state.root.CFrame, targetPos, losParams,state.model:GetExtentsSize()) then
 		return (targetPos - fromPos).Magnitude
 	end
 	if not PathfindingAgent.TakeComputeToken() then
@@ -253,7 +253,7 @@ local function think(state)
 	local toDome = domeCenter - pos
 	local distToCenter = toDome.Magnitude
 	local domeApproachDist = distToCenter - domeRadius - ZOMBIE_DOME_OFFSET
-	state.domeTargetPosition = toDome.Unit * domeApproachDist + pos
+
 	local domeDist = math.max(domeApproachDist, 0)
 
 	-- Closest valid candidate by path length (LOS-aware).
@@ -282,10 +282,22 @@ local function think(state)
 		if bestTarget and bestDist < domeDist then
 			setMode(state, "Chasing", ("target closer than dome: %.1f < %.1f"):format(bestDist, domeDist))
 			setTarget(state, bestTarget, bestDist)
-		elseif domeApproachDist <= ARRIVE_EPSILON then
-			setMode(state, "AttackingDome", "arrived at dome point")
-		elseif not bestTarget or (bestTarget and bestDist > STOP_CHASE_DISTANCE) then
-			setMode(state, "WalkingToDome", bestTarget and ("dome closer than targets: %.1f <= %.1f"):format(domeDist, bestDist) or "no valid targets")
+		else
+			local domeTargetCFrame = DomeService.GetFreeCFrameAroundDome(state.model)
+			if not domeTargetCFrame then
+				log(state, "THINK: no free dome point, will keep wandering")
+				return
+			end
+			local distanceToTarget = (domeTargetCFrame.Position - root.Position).Magnitude
+			state.domeTargetPosition = domeTargetCFrame.Position
+
+			if distanceToTarget <= ARRIVE_EPSILON then
+				setMode(state, "AttackingDome", "arrived at dome point")
+			elseif not bestTarget or (bestTarget and bestDist > STOP_CHASE_DISTANCE) then
+				setMode(state, "WalkingToDome", bestTarget and ("dome closer than targets: %.1f <= %.1f"):format(domeDist, bestDist) or "no valid targets")
+			end
+			
+		
 		end
 	end
 
@@ -329,11 +341,18 @@ local function locomote(state)
 		end
 
 	elseif state.mode == "WalkingToDome" then
-		if state.domeTargetPosition then
-			PathfindingAgent.MoveToward(state, state.domeTargetPosition, { repathDistance = REPATH_DISTANCE })
+		local domeTargetCFrame = DomeService.GetFreeCFrameAroundDome(state.model)
+		if not domeTargetCFrame then
+			log(state, "THINK: no free dome point, will keep wandering")
+			return
 		end
+		state.domeTargetPosition = domeTargetCFrame.Position
+		PathfindingAgent.MoveToward(state, state.domeTargetPosition, { repathDistance = REPATH_DISTANCE })
 
 	elseif state.mode == "AttackingDome" then
+		local domeCenter = getDome().Position
+		local lookTarget = Vector3.new(domeCenter.X, root.Position.Y, domeCenter.Z)
+		state.model:PivotTo(CFrame.new(root.Position, lookTarget))
 		PathfindingAgent.StopPath(state)
 		if now - (state.lastDomeAttack or 0) >= ZombiesConfig.DOME_ATTACK_INTERVAL then
 			state.lastDomeAttack = now
@@ -376,11 +395,11 @@ function BaseZombieService.AddZombie(spawnCFrame: CFrame?): Model
 	nextZombieId += 1
 	local id = nextZombieId
 
-	local zombiesFolder = workspace:FindFirstChild("Zombies")
+	local zombiesFolder = workspace.Spawns:FindFirstChild("Zombies")
 	if not zombiesFolder then
 		zombiesFolder = Instance.new("Folder")
 		zombiesFolder.Name = "Zombies"
-		zombiesFolder.Parent = workspace
+		zombiesFolder.Parent = workspace.Spawns
 	end
 
 	local state = PathfindingAgent.SpawnNPC({
@@ -411,6 +430,11 @@ function BaseZombieService.AddZombie(spawnCFrame: CFrame?): Model
 	state.domeTargetPosition = nil
 	state.thinkInterval = THINK_INTERVAL_MIN + math.random() * (THINK_INTERVAL_MAX - THINK_INTERVAL_MIN)
 
+	for _, descendant in state.model:GetDescendants() do
+		if descendant:IsA("BasePart") or descendant:IsA("MeshPart") then
+			descendant.CollisionGroup = "Zombies"
+		end
+	end
 	-- SimplePath errors (LimitReached fires often due to TIME_VARIANCE, hence verbose)
 	state.trove:Connect(state.path.Error, function(errorType)
 		logVerbose(state, "PATH error: " .. tostring(errorType))

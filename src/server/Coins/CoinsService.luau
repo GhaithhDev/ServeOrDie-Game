@@ -16,6 +16,10 @@ local CollectionService = game:GetService("CollectionService")
 --//Configs
 local CoinsConfig = require(ReplicatedStorage.Shared.Configs.Coins.CoinsConfig)
 local SpinConfig = require(ReplicatedStorage.Shared.Configs.Spin.SpinConfig)
+local RemoteConfig = require(ReplicatedStorage.Shared.Configs.RemoteConfig)
+
+--//Packages
+local Net = require(ReplicatedStorage.Shared.Packages.Net)
 
 local CoinsService = {}
 local activeCoins = {} -- list of { model, value, target, startPos, homingStart }
@@ -185,6 +189,9 @@ function CoinsService.Start(Services)
 				if MatchStatsService then
 					MatchStatsService.RecordCoinsEarned(coin.target, coin.value)
 				end
+				-- Local-only, not a proximity sound -- only the collecting player
+				-- should hear it, regardless of where on the map it happened.
+				Net:RemoteEvent(RemoteConfig.Coins.Collected.Name):FireClient(coin.target)
 				coin.model:Destroy()
 				table.remove(activeCoins, i)
 			end

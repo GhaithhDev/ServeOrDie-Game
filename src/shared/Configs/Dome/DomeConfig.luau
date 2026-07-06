@@ -6,5 +6,8 @@ return {
 	REPAIR_HEAL_AMOUNT = 10, -- HP per tick, per actively-repairing player (stacks)
 	REPAIR_HEAL_INTERVAL = 1, -- seconds between heal ticks
 	REPAIR_START_ANIMATION_DURATION = 1.0, -- placeholder; retune to StartBuilding's real clip length once uploaded
-	REPAIR_SOUND_ID = "rbxassetid://9125672726", -- placeholder rbxassetid:// for the repair hammer hit, played via SoundUtils
+
+	-- Concentric rings (studs beyond the dome's surface) DomeService.GetFreeCFrameAroundDome
+	-- searches, nearest ring first, when looking for an unoccupied approach spot.
+	APPROACH_DOME_LEVELS = {2, 5, 8, 12, 16},
 }

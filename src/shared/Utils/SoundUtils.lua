@@ -5,7 +5,15 @@
 	position for every call (no caching/reuse) — so overlapping calls (e.g. two
 	players triggering the same sound at once) layer as independent, overlapping
 	playback instead of one shared instance retriggering and cutting the other off.
+
+	PlayLocalSound plays a non-positional sound (e.g. a UI/feedback cue that
+	should always be audible regardless of world position) the same
+	overlap-safe way — cloning sourceSound into SoundService for every call
+	instead of calling :Play() on one shared instance, which would cut off
+	an already-playing copy if triggered again before it finishes.
 ]]
+
+local SoundService = game:GetService("SoundService")
 
 local SoundUtils = {}
 
@@ -41,6 +49,20 @@ function SoundUtils.PlayProximitySound(position: Vector3, soundId: string?, opti
 
 	sound.Ended:Once(function()
 		part:Destroy()
+	end)
+end
+
+function SoundUtils.PlayLocalSound(sourceSound: Sound?)
+	if not sourceSound then
+		return
+	end
+
+	local sound = sourceSound:Clone()
+	sound.Parent = SoundService
+	sound:Play()
+
+	sound.Ended:Once(function()
+		sound:Destroy()
 	end)
 end
 

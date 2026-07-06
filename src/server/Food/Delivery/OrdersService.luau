@@ -107,17 +107,17 @@ end
 -- player answers the appointing UI (bigger "no appoint" tip vs. recruiting
 -- the customer as a waiter) -- this just records the delivery fact and
 -- empties the tray, then hands off to TablesService to trigger that choice.
-function OrdersService.DeliverOrder(player, tray, table)
+function OrdersService.DeliverOrder(player, tray, table): boolean
     local order = table and activeOrders[table]
     if not order then
         Net:RemoteEvent(RemoteConfig.Food.Delivery.OrderRejected.Name):FireClient(player)
-        return
+        return false
     end
 
     local trayItems = OrdersService.CountTrayItems(tray)
     if not OrdersService.ItemsMatch(trayItems, order.items) then
         Net:RemoteEvent(RemoteConfig.Food.Delivery.OrderRejected.Name):FireClient(player)
-        return
+        return false
     end
 
     activeOrders[table] = nil
@@ -130,6 +130,7 @@ function OrdersService.DeliverOrder(player, tray, table)
     if TablesService then
         TablesService.OnOrderDelivered(table, player)
     end
+    return true
 end
 
 function OrdersService.Start(Services)

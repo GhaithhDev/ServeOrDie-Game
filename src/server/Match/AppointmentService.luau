@@ -3,9 +3,9 @@
 
 	Resolves the AppointingUI choice a player makes after delivering an
 	order: either a bigger "no appoint" tip, or handing the served customer
-	off to WaiterService as a new waiter under that player's ownership. Only
-	Waiter and NoAppoint are implemented; Chef/Engineer/Hunter are inert
-	placeholders the client already visually disables.
+	off to WaiterService/EngineerService as a new ally under that player's
+	ownership. Only Waiter, Engineer, and NoAppoint are implemented; Chef/Hunter
+	are inert placeholders the client already visually disables.
 
 	One in-flight appointment per player: a second delivery completing for
 	the same player before they respond auto-resolves the first to NoAppoint
@@ -29,6 +29,7 @@ local AppointmentService = {}
 
 local TablesService = nil
 local WaiterService = nil
+local EngineerService = nil
 local Manager = nil
 local MatchStatsService = nil
 
@@ -76,10 +77,20 @@ local function resolveChoice(player: Player, choice: string)
 		if MatchStatsService then
 			MatchStatsService.RecordCoinsEarned(player, OrdersConfigs.COINS_PER_ORDER)
 		end
-		local customer = TablesService.ResolveAppointment_Waiter(entry.table)
+		local customer = TablesService.ResolveAppointment_Ally(entry.table)
 		if customer then
 			local waiter = WaiterService.AppointAsWaiter(customer, player)
 			AppointmentService.RegisterWaiterOwner(waiter, player)
+		end
+
+	elseif choice == AppointmentConfig.Choices.Engineer then
+		Manager.Add(player, "Coins", OrdersConfigs.COINS_PER_ORDER)
+		if MatchStatsService then
+			MatchStatsService.RecordCoinsEarned(player, OrdersConfigs.COINS_PER_ORDER)
+		end
+		local customer = TablesService.ResolveAppointment_Ally(entry.table)
+		if customer then
+			EngineerService.AppointAsEngineer(customer, player)
 		end
 	end
 	-- any other choice is a no-op: not yet implemented, client also disables those buttons
@@ -144,8 +155,10 @@ function AppointmentService.Init()
 		if typeof(choice) ~= "string" then
 			return
 		end
-		-- Defense in depth: only these 2 are implemented, beyond the client's own disabled buttons.
-		if choice ~= AppointmentConfig.Choices.Waiter and choice ~= AppointmentConfig.Choices.NoAppoint then
+		-- Defense in depth: only these 3 are implemented, beyond the client's own disabled buttons.
+		if choice ~= AppointmentConfig.Choices.Waiter
+			and choice ~= AppointmentConfig.Choices.NoAppoint
+			and choice ~= AppointmentConfig.Choices.Engineer then
 			return
 		end
 		resolveChoice(player, choice)
@@ -155,6 +168,7 @@ end
 function AppointmentService.Start(Services)
 	TablesService = Services.TablesService
 	WaiterService = Services.WaiterService
+	EngineerService = Services.EngineerService
 	Manager = Services.Manager
 	MatchStatsService = Services.MatchStatsService
 end

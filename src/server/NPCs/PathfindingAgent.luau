@@ -70,11 +70,11 @@ end
 -- adding a third NPC folder later only needs one edit, not one per service.
 function PathfindingAgent.BuildDefaultExcludeList(): { Instance }
 	local exclude = {}
-	local zombiesFolder = workspace:FindFirstChild("Zombies")
+	local spawns = workspace:FindFirstChild("Spawns")
+	local zombiesFolder = spawns and spawns:FindFirstChild("Zombies")
 	if zombiesFolder then
 		table.insert(exclude, zombiesFolder)
 	end
-	local spawns = workspace:FindFirstChild("Spawns")
 	local allies = spawns and spawns:FindFirstChild("Allies")
 	if allies then
 		table.insert(exclude, allies)
